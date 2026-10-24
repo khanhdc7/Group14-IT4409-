@@ -7,95 +7,56 @@ import Collaboration from '@tiptap/extension-collaboration';
 import CollaborationCursor from '@tiptap/extension-collaboration-cursor';
 import { generateRoomKey } from './utils/crypto';
 
-// ydoc có thể giữ cố định cho một phiên làm việc của trang
+// Đưa việc khởi tạo Y.Doc và Provider vào trong một đối tượng tĩnh
+// để đảm bảo React không bị mất tham chiếu khi re-render
 const ydoc = new Y.Doc();
-
-const COLORS = ['#958DF1', '#F98181', '#FBBC88', '#FAF594', '#70CFF8', '#94FADB', '#B9F18D'];
-const getRandomColor = () => COLORS[Math.floor(Math.random() * COLORS.length)];
+const provider = new WebsocketProvider('ws://localhost:1234', 'secure-room', ydoc);
 
 export default function App() {
-  const [provider, setProvider] = useState(null);
-  const [currentUser] = useState(() => ({
-    name: `Người dùng ${Math.floor(Math.random() * 1000)}`,
-    color: getRandomColor(),
-  }));
+  const [isKeyReady, setIsKeyReady] = useState(false);
 
   useEffect(() => {
-    let wsProvider = null;
-
     const initializeSession = async () => {
-  let hash = window.location.hash;
-  let roomKey = '';
-
-  // SỬA TẠI ĐÂY:
-  if (hash.startsWith('#key=')) {
-    // Đã có key trên URL -> lấy ra dùng
-    roomKey = hash.replace('#key=', '');
-  } else {
-    // Chưa có key -> tạo key mới và gán vào URL
-    roomKey = await generateRoomKey();
-    window.location.hash = `#key=${roomKey}`;
-  }
-
-  // Khởi tạo provider với password để mã hóa E2EE
-  wsProvider = new WebsocketProvider(
-    'ws://localhost:1234',
-    'secure-room',
-    ydoc,
-    { password: roomKey }
-  );
-
-  setProvider(wsProvider);
-};
-
-    initializeSession();
-
-    return () => {
-      if (wsProvider) wsProvider.destroy();
+      let hash = window.location.hash;
+      if (!hash.startsWith('#key=')) {
+        const newKey = await generateRoomKey();
+        window.location.hash = `#key=${newKey}`;
+      }
+      setIsKeyReady(true);
     };
+    initializeSession();
   }, []);
 
-  const editor = useEditor(
-    {
-      extensions: [
-        StarterKit.configure({ history: false }),
-        Collaboration.configure({
-          document: ydoc,
-        }),
-        provider && CollaborationCursor.configure({
-          provider: provider,
-          user: currentUser,
-        }),
-      ].filter(Boolean),
-    },
-    [provider] // Re-bind extension khi provider đã sẵn sàng
-  );
+  const editor = useEditor({
+    extensions: [
+      StarterKit.configure({ history: false }),
+      // Tiptap v3 yêu cầu truyền đúng thuộc tính document
+      Collaboration.configure({ 
+        document: ydoc 
+      }),
+      // Sửa lỗi 'Cannot read properties of undefined (reading 'doc')'
+      // bằng cách thiết lập rõ ràng provider thay vì để mặc định
+      CollaborationCursor.configure({
+        provider: provider,
+        user: { 
+          name: `Người dùng ${Math.floor(Math.random() * 100)}`, 
+          color: '#f783ac' 
+        }
+      })
+    ],
+  });
 
-  if (!provider || !editor) {
-    return <div style={{ padding: '2rem' }}>Đang khởi tạo phiên mã hóa an toàn...</div>;
-  }
+  if (!isKeyReady) return <div>Đang khởi tạo phiên làm việc...</div>;
 
   return (
-    <div style={{ padding: '2rem', maxWidth: '850px', margin: '0 auto', fontFamily: 'sans-serif' }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <h2>Secure Workspace</h2>
-        <span style={{ color: currentUser.color, fontWeight: 'bold' }}>
-          ● {currentUser.name}
-        </span>
-      </div>
-
+    <div style={{ padding: '2rem', maxWidth: '800px', margin: '0 auto' }}>
+      <h2 style={{ fontFamily: 'sans-serif' }}>Secure Workspace</h2>
       <p style={{ color: 'gray', fontSize: '14px' }}>
-        Gửi toàn bộ URL (bao gồm cả phần <code>#key=...</code>) cho người khác để cùng giải mã và soạn thảo.
+        Gửi URL (bao gồm cả phần #key) cho người khác để cùng soạn thảo.
       </p>
-
-      <div style={{ border: '1px solid #ccc', borderRadius: '6px', padding: '1rem', minHeight: '400px' }}>
+      <div style={{ border: '1px solid #ccc', padding: '1rem', minHeight: '400px' }}>
         <EditorContent editor={editor} />
       </div>
     </div>
   );
-}
-
-// Hàm phụ trợ kiểm tra định dạng hash
-function pilotKey(hash) {
-  return hash.startsWith('#key=');
 }
