@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import * as Y from 'yjs';
 import { WebsocketProvider } from 'y-websocket';
 import { useEditor, EditorContent } from '@tiptap/react';
@@ -27,6 +27,7 @@ import {
   Info,
   X
 } from 'lucide-react';
+import './index.css'
 
 // ==========================================
 // 1. LÕI MẬT MÃ: E2EE (Zero-Knowledge AES-GCM)
@@ -274,6 +275,8 @@ function Workspace({
   const [isCopied, setIsCopied] = useState(false);
   const [isRoomIdCopied, setIsRoomIdCopied] = useState(false);
   const [decryptError, setDecryptError] = useState(false);
+  const decryptErrorRef = useRef(decryptError);
+  decryptErrorRef.current = decryptError;
   const [syncStatus, setSyncStatus] = useState(
     viewState === 'LOCAL' ? 'Bản nháp cục bộ' : 'Đang kết nối...'
   );
@@ -301,7 +304,6 @@ function Workspace({
   useEffect(() => {
     if (viewState !== 'SHARED' || !roomId || !aesKey) return;
 
-    setDecryptError(false);
     const networkDoc = new Y.Doc();
     const sharedArray = networkDoc.getArray('e2ee-updates');
     const roomMeta = networkDoc.getMap('room-meta');
@@ -398,7 +400,7 @@ function Workspace({
 
     // 3. Lắng nghe thao tác gõ phím tại máy cục bộ
     const handleLocalDocUpdate = async (update, origin) => {
-      if (origin === 'remote' || decryptError) return;
+      if (origin === 'remote' || decryptErrorRef.current) return;
       try {
         const encrypted = await encryptData(update, aesKey);
         networkDoc.transact(() => {
@@ -428,7 +430,7 @@ function Workspace({
       wsProvider.destroy();
       networkDoc.destroy();
     };
-  }, [viewState, roomId, aesKey, isCreator, doc, decryptError, currentUser, onStopShare, onShowToast]);
+  }, [viewState, roomId, aesKey, isCreator, doc, currentUser, onStopShare, onShowToast]);
 
   // Xử lý khi bấm nút Huỷ chia sẻ (Chủ phòng) hoặc Rời phòng (Thành viên)
   const handleDisconnectRoom = () => {
@@ -636,12 +638,12 @@ export default function App() {
   const [isJoinModalOpen, setIsJoinModalOpen] = useState(false);
   const [toast, setToast] = useState(null);
 
-  const showToast = (message, type = 'info') => {
+  const showToast = useCallback((message, type = 'info') => {
     setToast({ message, type });
     setTimeout(() => {
       setToast((prev) => (prev?.message === message ? null : prev));
     }, 5000);
-  };
+  }, []);
 
   const handleCreateShare = async (password) => {
     const newRoomId = crypto.randomUUID().split('-')[0];
@@ -676,13 +678,13 @@ export default function App() {
     setViewState('SHARED');
   };
 
-  const handleStopShare = () => {
+  const handleStopShare = useCallback(() => {
     setViewState('LOCAL');
     setRoomId(null);
     setAesKey(null);
     setIsCreator(false);
     window.history.pushState({}, '', window.location.pathname);
-  };
+  }, []);
 
   if (viewState === 'LOCKED') {
     return (
