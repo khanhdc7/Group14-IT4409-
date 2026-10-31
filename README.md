@@ -18,5 +18,5 @@ Chức năng hiện tại:
       - Tự out phòng khi chủ phòng huỷ phòng
 
 Error cần fix:
-      - Nhập sai mk đang bug
-      - Chưa có giao diện
+      - Nhập sai mk đang bug (đã fix)
+      - Chưa có giao diện (đã fix)
