@@ -2,14 +2,38 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import * as Y from 'yjs';
 import { WebsocketProvider } from 'y-websocket';
 import { useEditor, EditorContent } from '@tiptap/react';
+import { Mark, mergeAttributes } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import Collaboration from '@tiptap/extension-collaboration';
 import CollaborationCursor from '@tiptap/extension-collaboration-cursor';
 import { 
   Shield, ShieldAlert, Share2, Copy, Check, Lock, Unlock, 
-  FileText, FileEdit, Users, Download, ChevronDown 
+  FileText, FileEdit, Users, Download, ChevronDown,
+  Bold, Italic, Underline as UnderlineIcon, Strikethrough, Heading1, Heading2, Code, Quote, Undo, Redo
 } from 'lucide-react';
 import './App.css';
+
+// Extension gạch chân (Underline) cho TipTap
+const Underline = Mark.create({
+  name: 'underline',
+  parseHTML() {
+    return [{ tag: 'u' }, { style: 'text-decoration=underline' }];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ['u', mergeAttributes(HTMLAttributes), 0];
+  },
+  addCommands() {
+    return {
+      toggleUnderline: () => ({ commands }) => commands.toggleMark(this.name),
+    };
+  },
+  addKeyboardShortcuts() {
+    return {
+      'Mod-u': () => this.editor.commands.toggleUnderline(),
+      'Mod-U': () => this.editor.commands.toggleUnderline(),
+    };
+  },
+});
 
 // ==========================================
 // 1. LÕI MẬT MÃ: E2EE (Zero-Knowledge)
@@ -44,7 +68,114 @@ async function decryptData(blob, aesKey) {
 }
 
 // ==========================================
-// 2. CÁC THÀNH PHẦN GIAO DIỆN PHỤ (Modals & Screens)
+// 2. THANH CÔNG CỤ SOẠN THẢO (Rich Text Toolbar)
+// ==========================================
+function EditorToolbar({ editor }) {
+  if (!editor) return null;
+
+  return (
+    <div className="flex flex-wrap items-center gap-1 p-2 border-b border-gray-200 bg-gray-50/80 text-gray-700 rounded-t-2xl">
+      {/* Hoàn tác / Làm lại */}
+      <button
+        type="button"
+        onClick={() => editor.chain().focus().undo().run()}
+        disabled={!editor.can().undo()}
+        className="p-1.5 rounded-lg hover:bg-white hover:shadow-sm disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:shadow-none transition-all"
+        title="Hoàn tác (Ctrl+Z)"
+      >
+        <Undo className="w-4 h-4" />
+      </button>
+      <button
+        type="button"
+        onClick={() => editor.chain().focus().redo().run()}
+        disabled={!editor.can().redo()}
+        className="p-1.5 rounded-lg hover:bg-white hover:shadow-sm disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:shadow-none transition-all"
+        title="Làm lại (Ctrl+Y)"
+      >
+        <Redo className="w-4 h-4" />
+      </button>
+
+      <div className="w-[1px] h-5 bg-gray-300 mx-1" />
+
+      {/* Định dạng chữ: In đậm, In nghiêng, Gạch chân, Gạch ngang */}
+      <button
+        type="button"
+        onClick={() => editor.chain().focus().toggleBold().run()}
+        className={`p-1.5 rounded-lg transition-all ${editor.isActive('bold') ? 'bg-blue-600 text-white shadow-sm' : 'hover:bg-white hover:shadow-sm'}`}
+        title="In đậm (Ctrl+B)"
+      >
+        <Bold className="w-4 h-4" />
+      </button>
+      <button
+        type="button"
+        onClick={() => editor.chain().focus().toggleItalic().run()}
+        className={`p-1.5 rounded-lg transition-all ${editor.isActive('italic') ? 'bg-blue-600 text-white shadow-sm' : 'hover:bg-white hover:shadow-sm'}`}
+        title="In nghiêng (Ctrl+I)"
+      >
+        <Italic className="w-4 h-4" />
+      </button>
+      <button
+        type="button"
+        onClick={() => editor.chain().focus().toggleUnderline().run()}
+        className={`p-1.5 rounded-lg transition-all ${editor.isActive('underline') ? 'bg-blue-600 text-white shadow-sm' : 'hover:bg-white hover:shadow-sm'}`}
+        title="Gạch chân (Ctrl+U)"
+      >
+        <UnderlineIcon className="w-4 h-4" />
+      </button>
+      <button
+        type="button"
+        onClick={() => editor.chain().focus().toggleStrike().run()}
+        className={`p-1.5 rounded-lg transition-all ${editor.isActive('strike') ? 'bg-blue-600 text-white shadow-sm' : 'hover:bg-white hover:shadow-sm'}`}
+        title="Gạch ngang"
+      >
+        <Strikethrough className="w-4 h-4" />
+      </button>
+
+      <div className="w-[1px] h-5 bg-gray-300 mx-1" />
+
+      {/* Tiêu đề: H1, H2 */}
+      <button
+        type="button"
+        onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}
+        className={`p-1.5 rounded-lg transition-all ${editor.isActive('heading', { level: 1 }) ? 'bg-blue-600 text-white shadow-sm' : 'hover:bg-white hover:shadow-sm'}`}
+        title="Tiêu đề lớn (H1)"
+      >
+        <Heading1 className="w-4 h-4" />
+      </button>
+      <button
+        type="button"
+        onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}
+        className={`p-1.5 rounded-lg transition-all ${editor.isActive('heading', { level: 2 }) ? 'bg-blue-600 text-white shadow-sm' : 'hover:bg-white hover:shadow-sm'}`}
+        title="Tiêu đề vừa (H2)"
+      >
+        <Heading2 className="w-4 h-4" />
+      </button>
+
+      <div className="w-[1px] h-5 bg-gray-300 mx-1" />
+
+      {/* Trích dẫn & Khối mã */}
+      <button
+        type="button"
+        onClick={() => editor.chain().focus().toggleBlockquote().run()}
+        className={`p-1.5 rounded-lg transition-all ${editor.isActive('blockquote') ? 'bg-blue-600 text-white shadow-sm' : 'hover:bg-white hover:shadow-sm'}`}
+        title="Trích dẫn"
+      >
+        <Quote className="w-4 h-4" />
+      </button>
+      <button
+        type="button"
+        onClick={() => editor.chain().focus().toggleCodeBlock().run()}
+        className={`p-1.5 rounded-lg transition-all ${editor.isActive('codeBlock') ? 'bg-blue-600 text-white shadow-sm' : 'hover:bg-white hover:shadow-sm'}`}
+        title="Khối mã (Code block)"
+      >
+        <Code className="w-4 h-4" />
+      </button>
+    </div>
+  );
+}
+
+// ==========================================
+// 3. CÁC THÀNH PHẦN MODAL & SCREEN
 // ==========================================
 function ShareModal({ isOpen, onClose, onConfirm }) {
   const [password, setPassword] = useState('');
@@ -80,7 +211,7 @@ function ShareModal({ isOpen, onClose, onConfirm }) {
             />
             <p className="text-xs text-gray-500 mt-2 flex items-start gap-1">
               <ShieldAlert className="w-4 h-4 text-amber-500 flex-shrink-0" />
-              Hãy nhớ kỹ mật khẩu này để gửi cho người được chia sẻ. Hệ thống KHÔNG THỂ khôi phục nếu bạn quên.
+              Hãy nhớ kỹ mật khẩu này để gửi cho người được chia sẻ.
             </p>
           </div>
           <div className="flex gap-3 justify-end">
@@ -135,7 +266,7 @@ function UnlockScreen({ roomId, onUnlock }) {
 }
 
 // ==========================================
-// 3. KHÔNG GIAN LÀM VIỆC CHÍNH (Workspace)
+// 4. KHÔNG GIAN LÀM VIỆC CHÍNH (Workspace)
 // ==========================================
 function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }) {
   const [provider, setProvider] = useState(null);
@@ -162,6 +293,7 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }
   // Cấu hình extensions cho TipTap (Gắn Collaboration Cursor khi có provider)
   const extensions = [
     StarterKit.configure({ history: false }),
+    Underline,
     Collaboration.configure({ document: doc }),
     ...(provider
       ? [
@@ -178,12 +310,17 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }
       extensions,
       editorProps: {
         attributes: {
-          class: 'prose max-w-none focus:outline-none min-h-[500px] p-6 text-gray-800 leading-relaxed',
+          class: 'prose max-w-none focus:outline-none min-h-[480px] p-6 text-gray-800 leading-relaxed tiptap',
         },
       },
     },
     [provider]
   );
+
+  // Tính toán số từ và ký tự theo thời gian thực
+  const editorText = editor ? editor.getText() : '';
+  const charCount = editorText.length;
+  const wordCount = editorText.trim() ? editorText.trim().split(/\s+/).length : 0;
 
   // Đồng bộ tiêu đề văn bản qua doc.getText('title')
   useEffect(() => {
@@ -219,6 +356,7 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }
     if (viewState !== 'SHARED' || !roomId || !aesKey) return;
 
     const sharedDoc = new Y.Doc();
+    sharedDoc.clientID = doc.clientID; // Đồng bộ clientID để CollaborationCursor nhận diện chính xác
     const sharedArray = sharedDoc.getArray('e2ee-updates');
     let isApplyingRemote = false;
 
@@ -234,24 +372,20 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }
     p.on('sync', async (isSynced) => {
       if (!isSynced) return;
 
-      // Nếu là người tạo phòng, đẩy ngay nội dung hiện tại lên mạng
       if (isCreator && !hasPushedInitial.current) {
         const currentState = Y.encodeStateAsUpdate(doc);
         const encrypted = await encryptData(currentState, aesKey);
         sharedArray.push([encrypted]);
         hasPushedInitial.current = true;
       } 
-      // Nếu là người tham gia, tải lịch sử về và giải mã đồng thời (Batch Decryption)
       else if (!isCreator) {
         const allEncrypted = sharedArray.toArray();
         if (allEncrypted.length > 0) {
           isApplyingRemote = true;
           try {
-            // Giải mã song song toàn bộ blob qua Promise.all giúp tăng tốc vượt trội
             const decryptedUpdates = await Promise.all(
               allEncrypted.map(blob => decryptData(blob, aesKey))
             );
-            // Gộp tất cả các update CRDT thành một và áp dụng vào doc
             const merged = Y.mergeUpdates(decryptedUpdates);
             Y.applyUpdate(doc, merged);
           } catch (e) {
@@ -265,9 +399,8 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }
       }
     });
 
-    // LẮNG NGHE THAY ĐỔI TỪ MẠNG THEO THỜI GIAN THỰC
+    // LẮNG NGHE THAY ĐỔI TỪ MẠNG
     sharedArray.observe(async (event) => {
-      // 1. Lọc sự kiện Echo: Bỏ qua nếu cập nhật do chính client này tạo ra
       if (event.transaction.local) return;
 
       for (const op of event.changes.delta) {
@@ -287,7 +420,7 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }
       }
     });
 
-    // Cơ chế nén lịch sử (Compaction): Gộp lịch sử dài thành 1 snapshot duy nhất
+    // Cơ chế nén lịch sử (Compaction)
     let isCompacting = false;
     const compactHistory = async () => {
       if (isCompacting || sharedArray.length < 50) return;
@@ -315,7 +448,6 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }
         const encrypted = await encryptData(update, aesKey);
         sharedArray.push([encrypted]);
 
-        // Kiểm tra nếu mảng đã tích lũy từ 50 updates trở lên thì thực hiện nén
         if (sharedArray.length >= 50) {
           compactHistory();
         }
@@ -379,7 +511,7 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 800px; margin: 40px auto; padding: 0 20px; line-height: 1.6; color: #1f2937; }
     h1 { border-bottom: 2px solid #e5e7eb; padding-bottom: 8px; }
     blockquote { border-left: 4px solid #3b82f6; padding-left: 12px; color: #4b5563; }
-    pre { background: #f3f4f6; padding: 12px; border-radius: 6px; overflow-x: auto; }
+    pre { background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 6px; overflow-x: auto; }
   </style>
 </head>
 <body>
@@ -417,9 +549,9 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }
   return (
     <div className="min-h-screen bg-gray-50 flex flex-col font-sans">
       {/* Top Header */}
-      <header className="bg-white border-b border-gray-200 px-6 py-3 flex items-center justify-between sticky top-0 z-10">
+      <header className="bg-white border-b border-gray-200 px-6 py-3 flex items-center justify-between sticky top-0 z-10 shadow-xs">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 bg-gray-900 rounded-lg flex items-center justify-center text-white flex-shrink-0">
+          <div className="w-10 h-10 bg-gray-900 rounded-lg flex items-center justify-center text-white flex-shrink-0 shadow-sm">
             <FileEdit className="w-5 h-5" />
           </div>
           <div>
@@ -445,32 +577,29 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5">
           {/* Danh sách người dùng online & Đổi tên */}
           {viewState === 'SHARED' && (
             <div className="flex items-center gap-2 pr-2 border-r border-gray-200">
-              {/* Badge số người online */}
               <div className="flex items-center gap-1.5 bg-green-50 text-green-700 px-2.5 py-1 rounded-full text-xs font-semibold border border-green-200">
                 <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse"></span>
                 <span className="hidden sm:inline">{onlineUsers.length || 1} trực tuyến</span>
                 <span className="sm:hidden">{onlineUsers.length || 1}</span>
               </div>
 
-              {/* Avatar người dùng */}
               <div className="flex -space-x-1.5 overflow-hidden">
                 {onlineUsers.map(u => (
                   <span
                     key={u.clientId}
                     title={u.name}
                     style={{ backgroundColor: u.color }}
-                    className="inline-flex items-center justify-center w-7 h-7 rounded-full text-white text-xs font-bold ring-2 ring-white shadow-sm flex-shrink-0"
+                    className="inline-flex items-center justify-center w-7 h-7 rounded-full text-white text-xs font-bold ring-2 ring-white shadow-xs flex-shrink-0"
                   >
                     {u.name ? u.name.charAt(0).toUpperCase() : 'U'}
                   </span>
                 ))}
               </div>
 
-              {/* Nút đổi nickname cá nhân */}
               <button
                 type="button"
                 onClick={() => {
@@ -497,20 +626,17 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }
             <button
               type="button"
               onClick={() => setIsExportOpen(!isExportOpen)}
-              className="px-3 py-1.5 bg-white hover:bg-gray-50 text-gray-700 rounded-lg font-medium text-sm border border-gray-200 shadow-sm transition-all flex items-center gap-1.5"
+              className="px-3 py-1.5 bg-white hover:bg-gray-50 text-gray-700 rounded-lg font-medium text-sm border border-gray-200 shadow-xs transition-all flex items-center gap-1.5"
               title="Xuất file về máy"
             >
               <Download className="w-4 h-4 text-gray-600" />
-              <span className="hidden sm:inline">Xuất file</span>
+              <span className="hidden sm:inline">Xuất</span>
               <ChevronDown className="w-3.5 h-3.5 text-gray-400" />
             </button>
 
             {isExportOpen && (
               <>
-                <div 
-                  className="fixed inset-0 z-20" 
-                  onClick={() => setIsExportOpen(false)}
-                />
+                <div className="fixed inset-0 z-20" onClick={() => setIsExportOpen(false)} />
                 <div className="absolute right-0 mt-2 w-48 bg-white rounded-xl shadow-lg border border-gray-100 py-1.5 z-30 animate-in fade-in zoom-in-95 duration-100">
                   <div className="px-3 py-1 text-[11px] font-semibold text-gray-400 uppercase tracking-wider">
                     Định dạng tải về
@@ -545,7 +671,7 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }
           {viewState === 'LOCAL' ? (
             <button 
               onClick={onShareRequest}
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium text-sm transition-colors flex items-center gap-2 shadow-sm"
+              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium text-sm transition-colors flex items-center gap-2 shadow-xs"
             >
               <Share2 className="w-4 h-4" /> Bật chia sẻ an toàn
             </button>
@@ -554,7 +680,7 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }
               <span className="text-xs text-gray-500 font-mono px-2 hidden sm:inline">ID: {roomId}</span>
               <button 
                 onClick={handleCopyLink}
-                className="px-3 py-1.5 bg-white hover:bg-gray-50 text-gray-700 rounded-md font-medium text-sm shadow-sm transition-all border border-gray-200 flex items-center gap-1.5"
+                className="px-3 py-1.5 bg-white hover:bg-gray-50 text-gray-700 rounded-md font-medium text-sm shadow-xs transition-all border border-gray-200 flex items-center gap-1.5"
               >
                 {isCopied ? <Check className="w-4 h-4 text-green-600" /> : <Copy className="w-4 h-4" />}
                 <span>{isCopied ? 'Đã chép link' : 'Copy link'}</span>
@@ -576,8 +702,21 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }
             </button>
           </div>
         ) : (
-          <div className="bg-white border border-gray-200 rounded-2xl shadow-sm flex-1 overflow-hidden">
-            <EditorContent editor={editor} />
+          <div className="bg-white border border-gray-200 rounded-2xl shadow-sm flex-1 flex flex-col overflow-hidden">
+            {/* Thanh công cụ soạn thảo */}
+            <EditorToolbar editor={editor} />
+            
+            {/* Vùng gõ nội dung */}
+            <div className="flex-1 overflow-y-auto">
+              <EditorContent editor={editor} />
+            </div>
+
+            {/* Thanh đếm số từ và ký tự tinh gọn */}
+            <div className="px-5 py-2 bg-gray-50/80 border-t border-gray-200 flex items-center justify-end text-xs text-gray-500 rounded-b-2xl">
+              <span className="font-medium text-gray-600">{wordCount} từ</span>
+              <span className="mx-1.5 text-gray-300">·</span>
+              <span className="font-medium text-gray-600">{charCount} ký tự</span>
+            </div>
           </div>
         )}
       </main>
@@ -586,16 +725,14 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }
 }
 
 // ==========================================
-// 4. BỘ ĐIỀU HƯỚNG TRẠNG THÁI (State Machine Root)
+// 5. BỘ ĐIỀU HƯỚNG TRẠNG THÁI (State Machine Root)
 // ==========================================
 export default function App() {
   const [doc] = useState(() => new Y.Doc());
   const urlParams = new URLSearchParams(window.location.search);
   const initialRoomId = urlParams.get('room');
 
-  // Trạng thái: 'LOCAL' (Mặc định) | 'LOCKED' (Có URL ID nhưng chưa có khóa) | 'SHARED' (Đã mở khóa / Đã tạo mạng)
   const [viewState, setViewState] = useState(initialRoomId ? 'LOCKED' : 'LOCAL');
-  
   const [roomId, setRoomId] = useState(initialRoomId);
   const [aesKey, setAesKey] = useState(null);
   const [isCreator, setIsCreator] = useState(false);
@@ -606,18 +743,16 @@ export default function App() {
     const newRoomId = crypto.randomUUID().split('-')[0]; // Dùng 8 ký tự đầu của UUID cho gọn
     const key = await deriveAESKey(password, newRoomId);
     
-    // Cập nhật State Machine
     setRoomId(newRoomId);
     setAesKey(key);
     setIsCreator(true);
     setViewState('SHARED');
     setIsShareModalOpen(false);
 
-    // Cập nhật thanh địa chỉ âm thầm
     window.history.pushState({}, '', `?room=${newRoomId}`);
   };
 
-  // Kịch bản B: Người dùng nhận được link và nhập mật khẩu
+  // Kịch bản B: Người dùng nhận được link và nhập mật khẩu thủ công
   const handleUnlockJoin = async (password) => {
     const key = await deriveAESKey(password, roomId);
     setAesKey(key);
@@ -625,12 +760,10 @@ export default function App() {
     setViewState('SHARED');
   };
 
-  // Render Component dựa trên trạng thái
   if (viewState === 'LOCKED') {
     return <UnlockScreen roomId={roomId} onUnlock={handleUnlockJoin} />;
   }
 
-  // viewState lúc này là 'LOCAL' hoặc 'SHARED'
   return (
     <>
       <Workspace 
