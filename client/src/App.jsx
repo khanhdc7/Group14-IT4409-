@@ -9,7 +9,8 @@ import CollaborationCursor from '@tiptap/extension-collaboration-cursor';
 import { 
   Shield, ShieldAlert, Share2, Copy, Check, Lock, Unlock, 
   FileText, FileEdit, Users, Download, ChevronDown,
-  Bold, Italic, Underline as UnderlineIcon, Strikethrough, Heading1, Heading2, Code, Quote, Undo, Redo
+  Bold, Italic, Underline as UnderlineIcon, Strikethrough, Heading1, Heading2, Code, Quote, Undo, Redo,
+  Eye, EyeOff, Plus
 } from 'lucide-react';
 import './App.css';
 
@@ -179,12 +180,26 @@ function EditorToolbar({ editor }) {
 // ==========================================
 function ShareModal({ isOpen, onClose, onConfirm }) {
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [error, setError] = useState('');
 
   if (!isOpen) return null;
+
+  const handleClose = () => {
+    setError('');
+    setPassword('');
+    setShowPassword(false);
+    onClose();
+  };
 
   const handleSubmit = (e) => {
     e.preventDefault();
     if (!password) return;
+    if (password.length < 6) {
+      setError('Mật khẩu phải có tối thiểu 6 ký tự để bảo vệ chống dò mã (Brute-force).');
+      return;
+    }
+    setError('');
     onConfirm(password);
   };
 
@@ -201,24 +216,54 @@ function ShareModal({ isOpen, onClose, onConfirm }) {
             <label className="block text-sm font-medium text-gray-700 mb-2">
               Tạo mật khẩu mã hóa
             </label>
-            <input
-              type="password"
-              autoFocus
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Nhập mật khẩu..."
-              className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all"
-            />
-            <p className="text-xs text-gray-500 mt-2 flex items-start gap-1">
-              <ShieldAlert className="w-4 h-4 text-amber-500 flex-shrink-0" />
-              Hãy nhớ kỹ mật khẩu này để gửi cho người được chia sẻ.
-            </p>
+            <div className="relative">
+              <input
+                type={showPassword ? 'text' : 'password'}
+                autoFocus
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  if (error && e.target.value.length >= 6) {
+                    setError('');
+                  }
+                }}
+                placeholder="Nhập mật khẩu (tối thiểu 6 ký tự)..."
+                className={`w-full px-4 py-3 pr-11 border rounded-lg focus:ring-2 outline-none transition-all ${
+                  error 
+                    ? 'border-red-400 focus:ring-red-300' 
+                    : 'border-gray-300 focus:ring-blue-500 focus:border-blue-500'
+                }`}
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword(!showPassword)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 transition-colors p-1"
+                title={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+              >
+                {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+              </button>
+            </div>
+            {error ? (
+              <p className="text-xs text-red-600 mt-2 font-medium flex items-center gap-1">
+                <ShieldAlert className="w-4 h-4 flex-shrink-0 text-red-500" />
+                {error}
+              </p>
+            ) : (
+              <p className="text-xs text-gray-500 mt-2 flex items-start gap-1">
+                <ShieldAlert className="w-4 h-4 text-amber-500 flex-shrink-0" />
+                Mật khẩu tối thiểu 6 ký tự để chống tấn công brute-force.
+              </p>
+            )}
           </div>
           <div className="flex gap-3 justify-end">
-            <button type="button" onClick={onClose} className="px-5 py-2.5 text-gray-600 hover:bg-gray-100 rounded-lg font-medium transition-colors">
+            <button type="button" onClick={handleClose} className="px-5 py-2.5 text-gray-600 hover:bg-gray-100 rounded-lg font-medium transition-colors">
               Hủy
             </button>
-            <button type="submit" disabled={!password} className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium transition-colors disabled:opacity-50">
+            <button 
+              type="submit" 
+              disabled={password.length < 6} 
+              className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+            >
               Mã hóa & Tạo Link
             </button>
           </div>
@@ -230,6 +275,7 @@ function ShareModal({ isOpen, onClose, onConfirm }) {
 
 function UnlockScreen({ roomId, onUnlock }) {
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -248,15 +294,25 @@ function UnlockScreen({ roomId, onUnlock }) {
         </p>
         
         <form onSubmit={handleSubmit}>
-          <input
-            type="password"
-            autoFocus
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="Mật khẩu giải mã..."
-            className="w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none text-center mb-4"
-          />
-          <button type="submit" disabled={!password} className="w-full py-3 bg-gray-900 hover:bg-gray-800 text-white rounded-xl font-semibold transition-colors flex items-center justify-center gap-2">
+          <div className="relative mb-4">
+            <input
+              type={showPassword ? 'text' : 'password'}
+              autoFocus
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Mật khẩu giải mã..."
+              className="w-full px-4 py-3 pr-11 border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none text-center transition-all"
+            />
+            <button
+              type="button"
+              onClick={() => setShowPassword(!showPassword)}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 transition-colors p-1"
+              title={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+            >
+              {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+            </button>
+          </div>
+          <button type="submit" disabled={!password} className="w-full py-3 bg-gray-900 hover:bg-gray-800 text-white rounded-xl font-semibold transition-colors flex items-center justify-center gap-2 disabled:opacity-50">
             <Unlock className="w-5 h-5" /> Mở khóa ngay
           </button>
         </form>
@@ -340,6 +396,11 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }
       yTitle.unobserve(handleTitleObserve);
     };
   }, [doc]);
+
+  // Cập nhật tiêu đề tab trình duyệt theo thời gian thực
+  useEffect(() => {
+    document.title = `${title.trim() || 'Văn bản không tiêu đề'} - E2EE Docs`;
+  }, [title]);
 
   const handleTitleChange = (e) => {
     const newTitle = e.target.value;
@@ -565,11 +626,23 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }
             />
             <div className="flex items-center gap-2 text-xs font-medium mt-0.5 px-1">
               {viewState === 'LOCAL' ? (
-                <span className="text-amber-600 bg-amber-50 px-2 py-0.5 rounded-full flex items-center gap-1">
+                <span className="text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full flex items-center gap-1.5 font-medium">
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500"></span>
                   <FileText className="w-3 h-3" /> Bản nháp cục bộ
                 </span>
+              ) : decryptError ? (
+                <span className="text-red-700 bg-red-50 px-2 py-0.5 rounded-full flex items-center gap-1.5 font-medium">
+                  <span className="w-1.5 h-1.5 rounded-full bg-red-500"></span>
+                  <ShieldAlert className="w-3 h-3" /> {syncStatus}
+                </span>
+              ) : syncStatus === 'Đã kết nối E2EE' ? (
+                <span className="text-blue-700 bg-blue-50 px-2 py-0.5 rounded-full flex items-center gap-1.5 font-medium">
+                  <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse"></span>
+                  <Shield className="w-3 h-3" /> {syncStatus}
+                </span>
               ) : (
-                <span className={`px-2 py-0.5 rounded-full flex items-center gap-1 ${decryptError ? 'text-red-600 bg-red-50' : 'text-blue-600 bg-blue-50'}`}>
+                <span className="text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full flex items-center gap-1.5 font-medium">
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>
                   <Shield className="w-3 h-3" /> {syncStatus}
                 </span>
               )}
@@ -578,6 +651,24 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }
         </div>
 
         <div className="flex items-center gap-2.5">
+          {/* Nút Tạo văn bản mới */}
+          <button
+            type="button"
+            onClick={() => {
+              if (viewState === 'SHARED') {
+                if (window.confirm('Tạo văn bản mới sẽ rời khỏi phòng hiện tại. Bạn có muốn tiếp tục?')) {
+                  window.location.href = window.location.pathname;
+                }
+              } else {
+                window.location.reload();
+              }
+            }}
+            className="px-2.5 py-1.5 bg-white hover:bg-gray-50 text-gray-700 rounded-lg font-medium text-xs border border-gray-200 shadow-xs transition-all flex items-center gap-1.5"
+            title="Tạo văn bản mới"
+          >
+            <Plus className="w-3.5 h-3.5 text-gray-600" />
+            <span className="hidden sm:inline">Tạo mới</span>
+          </button>
           {/* Danh sách người dùng online & Đổi tên */}
           {viewState === 'SHARED' && (
             <div className="flex items-center gap-2 pr-2 border-r border-gray-200">
