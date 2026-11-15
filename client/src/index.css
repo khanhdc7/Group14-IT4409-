@@ -306,6 +306,21 @@ code {
   font-style: italic;
 }
 
+.ProseMirror img.editor-image {
+  cursor: grab;
+  transition: box-shadow 0.15s ease, outline 0.15s ease;
+}
+
+.ProseMirror img.editor-image:active {
+  cursor: grabbing;
+}
+
+.ProseMirror img.ProseMirror-selectednode {
+  outline: 3px solid #2563eb;
+  outline-offset: 2px;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.2);
+}
+
 /* Con trỏ cộng tác (Collaboration Cursor) */
 .ProseMirror .collaboration-cursor__caret {
   position: relative;

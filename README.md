@@ -12,11 +12,8 @@ Currenly (merged)
 ********************************************************************************************
 
 Chức năng:
-      + Thay đổi màu chữ, cỡ chữ
-      + Đồng bộ tiêu đề (title)
-      + Cho phép xuất văn bản dưới 3 định dạng: .html, .txt, .md
-      + Thêm các chức năng sau vào thanh công cụ: Undo, Redo, Strikethrough, Code Block, Underline
-      +
+      - Thêm hình ảnh
+      - Tự động xoá dữ liệu trên màn hình người tham gia khi chủ phòng huỷ chia sẻ
 
 
 Bug cần fix:
@@ -26,7 +23,6 @@ Bug cần fix:
 In progress:
       + Toggle dark/light mode
       + Checkbox
-      + Thêm hình ảnh
       + Read-only
       + Comment
 
@@ -42,6 +38,10 @@ Chức năng hiện tại:
       - Hiển thị con dấu gõ văn bản của người khác
       - Hiển thị được vùng bôi đen
       - Tự out phòng khi chủ phòng huỷ phòng
+      + Thay đổi màu chữ, cỡ chữ
+      + Đồng bộ tiêu đề (title)
+      + Cho phép xuất văn bản dưới 3 định dạng: .html, .txt, .md
+      + Thêm các chức năng sau vào thanh công cụ: Undo, Redo, Strikethrough, Code Block, Underline
 
 Bug cần fix:
       - Nhập sai mk đang bug (đã fix)

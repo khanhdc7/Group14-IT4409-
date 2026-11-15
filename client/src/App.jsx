@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import * as Y from 'yjs';
 import { WebsocketProvider } from 'y-websocket';
 import { useEditor, EditorContent } from '@tiptap/react';
-import { Mark, mergeAttributes } from '@tiptap/core';
+import { Node, Mark, mergeAttributes } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import Collaboration from '@tiptap/extension-collaboration';
 import CollaborationCursor from '@tiptap/extension-collaboration-cursor';
@@ -36,7 +36,14 @@ import {
   X,
   Palette,
   Type,
-  RotateCcw
+  RotateCcw,
+  Image as ImageIcon,
+  Upload,
+  Link as LinkIcon,
+  AlignLeft,
+  AlignCenter,
+  AlignRight,
+  Trash2
 } from 'lucide-react';
 import './index.css';
 
@@ -146,6 +153,129 @@ const FontSize = Mark.create({
   },
 });
 
+// Extension hình ảnh (CustomImage) hỗ trợ kéo thả vị trí, căn lề và chỉnh kích thước
+const CustomImage = Node.create({
+  name: 'image',
+  group: 'block',
+  draggable: true,
+  selectable: true,
+  atom: true,
+
+  addAttributes() {
+    return {
+      src: {
+        default: null,
+      },
+      alt: {
+        default: 'Hình ảnh',
+      },
+      width: {
+        default: '50%',
+      },
+      align: {
+        default: 'center',
+      },
+    };
+  },
+
+  parseHTML() {
+    return [
+      {
+        tag: 'img[src]',
+        getAttrs: (element) => ({
+          src: element.getAttribute('src'),
+          alt: element.getAttribute('alt') || 'Hình ảnh',
+          width: element.getAttribute('data-width') || element.style.width || '50%',
+          align: element.getAttribute('data-align') || 'center',
+        }),
+      },
+    ];
+  },
+
+  renderHTML({ HTMLAttributes }) {
+    const { width = '50%', align = 'center', src, alt } = HTMLAttributes;
+    const alignStyle =
+      align === 'left'
+        ? 'margin-left: 0; margin-right: auto;'
+        : align === 'right'
+        ? 'margin-left: auto; margin-right: 0;'
+        : 'margin-left: auto; margin-right: auto;';
+
+    return [
+      'img',
+      mergeAttributes({
+        src,
+        alt,
+        'data-width': width,
+        'data-align': align,
+        class: 'editor-image',
+        style: `width: ${width}; max-width: 100%; height: auto; display: block; border-radius: 8px; margin-top: 12px; margin-bottom: 12px; ${alignStyle}`,
+      }),
+    ];
+  },
+
+  addCommands() {
+    return {
+      setImage:
+        (options) =>
+        ({ commands }) =>
+          commands.insertContent({
+            type: this.name,
+            attrs: options,
+          }),
+      updateImage:
+        (options) =>
+        ({ commands }) =>
+          commands.updateAttributes(this.name, options),
+    };
+  },
+});
+
+// Hàm đọc và tối ưu dung lượng ảnh để đồng bộ E2EE mượt mà
+function processImageFile(file) {
+  return new Promise((resolve, reject) => {
+    if (!file || !file.type.startsWith('image/')) {
+      reject(new Error('File không phải là hình ảnh'));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const dataUrl = e.target.result;
+      if (file.type === 'image/gif' || file.type === 'image/svg+xml') {
+        resolve(dataUrl);
+        return;
+      }
+      const img = new window.Image();
+      img.onload = () => {
+        const MAX_DIM = 1200;
+        let { width, height } = img;
+        if (width <= MAX_DIM && height <= MAX_DIM && file.size <= 500 * 1024) {
+          resolve(dataUrl);
+          return;
+        }
+        if (width > height && width > MAX_DIM) {
+          height = Math.round((height * MAX_DIM) / width);
+          width = MAX_DIM;
+        } else if (height > MAX_DIM) {
+          width = Math.round((width * MAX_DIM) / height);
+          height = MAX_DIM;
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, width, height);
+        const outputType = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+        resolve(canvas.toDataURL(outputType, 0.85));
+      };
+      img.onerror = () => resolve(dataUrl);
+      img.src = dataUrl;
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
 // ==========================================
 // 1. LÕI MẬT MÃ: E2EE (Zero-Knowledge AES-GCM)
 // ==========================================
@@ -225,13 +355,53 @@ const FONT_SIZES = [
 // ==========================================
 // 2. THANH CÔNG CỤ SOẠN THẢO (Rich Text Toolbar)
 // ==========================================
-function EditorToolbar({ editor }) {
+function EditorToolbar({ editor, onShowToast }) {
   const [isColorOpen, setIsColorOpen] = useState(false);
+  const [isImageOpen, setIsImageOpen] = useState(false);
+  const [imageUrl, setImageUrl] = useState('');
+  const savedPosRef = useRef(null);
+  const fileInputRef = useRef(null);
 
   if (!editor) return null;
 
   const currentColor = editor.getAttributes('textColor').color || '#1f2937';
   const currentFontSize = editor.getAttributes('fontSize').size || '';
+  const isImageActive = editor.isActive('image');
+  const currentImageAttrs = editor.getAttributes('image');
+
+  const insertImageAtSavedPos = (src, alt = 'Hình ảnh') => {
+    if (!src) return;
+    const pos = savedPosRef.current ?? editor.state.selection.from;
+    editor
+      .chain()
+      .focus()
+      .insertContentAt(pos, {
+        type: 'image',
+        attrs: { src, alt, width: '50%', align: 'center' },
+      })
+      .run();
+    setIsImageOpen(false);
+    setImageUrl('');
+  };
+
+  const handleFileUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUrl = await processImageFile(file);
+      insertImageAtSavedPos(dataUrl, file.name);
+    } catch (err) {
+      if (onShowToast) onShowToast(err.message || 'Không thể tải hình ảnh', 'error');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleUrlSubmit = (e) => {
+    e.preventDefault();
+    if (!imageUrl.trim()) return;
+    insertImageAtSavedPos(imageUrl.trim());
+  };
 
   return (
     <div className="flex flex-wrap items-center gap-1 p-2 border-b border-gray-200 bg-gray-50/80 text-gray-700 rounded-t-2xl">
@@ -435,6 +605,160 @@ function EditorToolbar({ editor }) {
       >
         <Code className="w-4 h-4" />
       </button>
+
+      <div className="w-[1px] h-5 bg-gray-300 mx-1" />
+
+      {/* Chèn hình ảnh vào vị trí con trỏ */}
+      <div className="relative">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept="image/*"
+          onChange={handleFileUpload}
+          className="hidden"
+        />
+        <button
+          type="button"
+          onClick={() => {
+            savedPosRef.current = editor.state.selection.from;
+            setIsImageOpen(!isImageOpen);
+          }}
+          className={`p-1.5 rounded-lg transition-all flex items-center gap-1 text-xs font-medium ${
+            isImageOpen || isImageActive
+              ? 'bg-blue-600 text-white shadow-xs'
+              : 'hover:bg-white hover:shadow-xs'
+          }`}
+          title="Chèn hình ảnh vào vị trí con trỏ"
+        >
+          <ImageIcon className="w-4 h-4" />
+          <span className="hidden sm:inline">Chèn ảnh</span>
+        </button>
+
+        {isImageOpen && (
+          <>
+            <div className="fixed inset-0 z-20" onClick={() => setIsImageOpen(false)} />
+            <div className="absolute left-0 mt-2 p-3.5 bg-white rounded-xl shadow-lg border border-gray-200 z-30 w-72 animate-in fade-in zoom-in-95 duration-100">
+              <div className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider mb-2.5">
+                Chèn ảnh vào vị trí con trỏ
+              </div>
+
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="w-full py-2 px-3 mb-3 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-lg text-xs font-semibold flex items-center justify-center gap-2 border border-blue-200 transition-colors"
+              >
+                <Upload className="w-4 h-4" />
+                Tải ảnh từ máy tính
+              </button>
+
+              <form onSubmit={handleUrlSubmit} className="space-y-2">
+                <label className="block text-xs text-gray-600 font-medium">
+                  Hoặc dán đường dẫn (URL) ảnh:
+                </label>
+                <div className="flex gap-1.5">
+                  <div className="relative flex-1">
+                    <LinkIcon className="w-3.5 h-3.5 text-gray-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="url"
+                      value={imageUrl}
+                      onChange={(e) => setImageUrl(e.target.value)}
+                      placeholder="https://..."
+                      className="w-full pl-7 pr-2 py-1.5 text-xs border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-hidden"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={!imageUrl.trim()}
+                    className="px-3 py-1.5 bg-gray-900 hover:bg-gray-800 text-white rounded-lg text-xs font-medium disabled:opacity-40 transition-colors shrink-0"
+                  >
+                    Chèn
+                  </button>
+                </div>
+              </form>
+
+              <p className="text-[11px] text-gray-400 mt-2.5 leading-snug">
+                Mẹo: Bạn có thể kéo thả file ảnh hoặc dán (Ctrl+V) trực tiếp vào vị trí bất kỳ, hoặc kéo ảnh đã chèn để đổi vị trí.
+              </p>
+            </div>
+          </>
+        )}
+      </div>
+
+      {/* Thanh điều chỉnh vị trí (căn lề) & kích thước khi đang chọn một hình ảnh */}
+      {isImageActive && (
+        <div className="flex items-center gap-1 ml-1 pl-2 border-l border-blue-200 bg-blue-50/70 px-2 py-0.5 rounded-lg">
+          <span className="text-[11px] font-semibold text-blue-700 mr-1 hidden md:inline">
+            Ảnh:
+          </span>
+          <button
+            type="button"
+            onClick={() => editor.chain().focus().updateImage({ align: 'left' }).run()}
+            className={`p-1 rounded transition-colors ${
+              currentImageAttrs.align === 'left'
+                ? 'bg-blue-600 text-white'
+                : 'text-gray-600 hover:bg-white'
+            }`}
+            title="Căn trái"
+          >
+            <AlignLeft className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              editor.chain().focus().updateImage({ align: 'center' }).run()
+            }
+            className={`p-1 rounded transition-colors ${
+              (currentImageAttrs.align || 'center') === 'center'
+                ? 'bg-blue-600 text-white'
+                : 'text-gray-600 hover:bg-white'
+            }`}
+            title="Căn giữa"
+          >
+            <AlignCenter className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() =>
+              editor.chain().focus().updateImage({ align: 'right' }).run()
+            }
+            className={`p-1 rounded transition-colors ${
+              currentImageAttrs.align === 'right'
+                ? 'bg-blue-600 text-white'
+                : 'text-gray-600 hover:bg-white'
+            }`}
+            title="Căn phải"
+          >
+            <AlignRight className="w-3.5 h-3.5" />
+          </button>
+
+          <div className="w-[1px] h-4 bg-blue-200 mx-0.5" />
+
+          {['25%', '50%', '75%', '100%'].map((w) => (
+            <button
+              key={w}
+              type="button"
+              onClick={() => editor.chain().focus().updateImage({ width: w }).run()}
+              className={`px-1.5 py-0.5 rounded text-[11px] font-medium transition-colors ${
+                (currentImageAttrs.width || '50%') === w
+                  ? 'bg-blue-600 text-white'
+                  : 'text-gray-600 hover:bg-white'
+              }`}
+              title={`Kích thước ${w}`}
+            >
+              {w}
+            </button>
+          ))}
+
+          <button
+            type="button"
+            onClick={() => editor.chain().focus().deleteSelection().run()}
+            className="p-1 rounded text-red-600 hover:bg-red-50 transition-colors ml-0.5"
+            title="Xóa ảnh"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
     </div>
   );
 }
@@ -679,16 +1003,18 @@ function Workspace({
   const networkDocRef = useRef(null);
 
   // Cấu hình extensions cho TipTap
+  const activeProvider = viewState === 'SHARED' ? provider : null;
   const extensions = [
     StarterKit.configure({ history: false }),
     Underline,
     TextColor,
     FontSize,
+    CustomImage,
     Collaboration.configure({ document: doc }),
-    ...(provider
+    ...(activeProvider
       ? [
           CollaborationCursor.configure({
-            provider,
+            provider: activeProvider,
             user: currentUser,
           }),
         ]
@@ -702,9 +1028,71 @@ function Workspace({
         attributes: {
           class: 'prose max-w-none focus:outline-hidden min-h-[480px] p-6 text-gray-800 leading-relaxed tiptap',
         },
+        handleDrop: (view, event, _slice, moved) => {
+          if (!moved && event.dataTransfer && event.dataTransfer.files?.length > 0) {
+            const imageFiles = Array.from(event.dataTransfer.files).filter((f) =>
+              f.type.startsWith('image/')
+            );
+            if (imageFiles.length > 0) {
+              event.preventDefault();
+              const coords = view.posAtCoords({
+                left: event.clientX,
+                top: event.clientY,
+              });
+              const insertPos = coords ? coords.pos : view.state.selection.from;
+              imageFiles.forEach(async (file) => {
+                try {
+                  const dataUrl = await processImageFile(file);
+                  const { schema } = view.state;
+                  const node = schema.nodes.image.create({
+                    src: dataUrl,
+                    alt: file.name,
+                    width: '50%',
+                    align: 'center',
+                  });
+                  const tr = view.state.tr.insert(insertPos, node);
+                  view.dispatch(tr);
+                } catch (err) {
+                  console.error('Lỗi chèn ảnh kéo thả:', err);
+                }
+              });
+              return true;
+            }
+          }
+          return false;
+        },
+        handlePaste: (view, event) => {
+          const files = event.clipboardData?.files;
+          if (files && files.length > 0) {
+            const imageFiles = Array.from(files).filter((f) =>
+              f.type.startsWith('image/')
+            );
+            if (imageFiles.length > 0) {
+              event.preventDefault();
+              imageFiles.forEach(async (file) => {
+                try {
+                  const dataUrl = await processImageFile(file);
+                  const { schema } = view.state;
+                  const node = schema.nodes.image.create({
+                    src: dataUrl,
+                    alt: file.name || 'Ảnh dán',
+                    width: '50%',
+                    align: 'center',
+                  });
+                  const tr = view.state.tr.replaceSelectionWith(node);
+                  view.dispatch(tr);
+                } catch (err) {
+                  console.error('Lỗi dán ảnh từ clipboard:', err);
+                }
+              });
+              return true;
+            }
+          }
+          return false;
+        },
       },
     },
-    [provider]
+    [activeProvider, doc]
   );
 
   // Tính số từ và ký tự
@@ -716,13 +1104,12 @@ function Workspace({
   useEffect(() => {
     const yTitle = doc.getText('title');
     const initialTitle = yTitle.toString();
-    if (initialTitle) {
-      setTitle(initialTitle);
-    }
+    setTitle(initialTitle || 'Văn bản không tiêu đề');
 
-    const handleTitleObserve = () => {
+    const handleTitleObserve = (event) => {
+      if (event.transaction.local) return;
       const val = yTitle.toString();
-      setTitle((prev) => (val && val !== prev ? val : prev));
+      setTitle(val || 'Văn bản không tiêu đề');
     };
     yTitle.observe(handleTitleObserve);
 
@@ -795,10 +1182,10 @@ function Workspace({
     const handleMetaChange = () => {
       if (roomMeta.get('closed') === true && !isCreator) {
         onShowToast(
-          `Chủ phòng đã huỷ chia sẻ phòng "${roomId}". Bạn đã được chuyển về chế độ Bản nháp cục bộ.`,
+          `Chủ phòng đã huỷ chia sẻ phòng "${roomId}". Bạn đã được chuyển về bản nháp trống.`,
           'warning'
         );
-        onStopShare();
+        onStopShare(true);
       }
     };
     roomMeta.observe(handleMetaChange);
@@ -829,7 +1216,7 @@ function Workspace({
 
       if (!isCreator && roomMeta.get('closed') === true) {
         onShowToast(`Phòng "${roomId}" đã kết thúc phiên chia sẻ.`, 'warning');
-        onStopShare();
+        onStopShare(true);
         return;
       }
 
@@ -920,11 +1307,11 @@ function Workspace({
 
       setTimeout(() => {
         onShowToast('Đã huỷ chia sẻ phòng và xóa dữ liệu trên máy chủ.', 'info');
-        onStopShare();
+        onStopShare(false);
       }, 150);
     } else {
       onShowToast(`Đã rời khỏi phòng "${roomId}".`, 'info');
-      onStopShare();
+      onStopShare(true);
     }
   };
 
@@ -1186,9 +1573,9 @@ function Workspace({
             </div>
           </div>
         ) : (
-          <div className="bg-white border border-gray-200 rounded-2xl shadow-xs flex-1 flex flex-col overflow-hidden">
+          <div className="bg-white border border-gray-200 rounded-2xl shadow-xs flex-1 flex flex-col">
             {/* Thanh công cụ định dạng */}
-            <EditorToolbar editor={editor} />
+            <EditorToolbar editor={editor} onShowToast={onShowToast} />
 
             {/* Vùng gõ nội dung */}
             <div className="flex-1 overflow-y-auto">
@@ -1212,7 +1599,7 @@ function Workspace({
 // 5. BỘ ĐIỀU HƯỚNG TRẠNG THÁI (App Root)
 // ==========================================
 export default function App() {
-  const [doc] = useState(() => new Y.Doc());
+  const [doc, setDoc] = useState(() => new Y.Doc());
   const urlParams = new URLSearchParams(window.location.search);
   const initialRoomId = urlParams.get('room');
 
@@ -1249,6 +1636,10 @@ export default function App() {
   const handleJoinByCode = async (targetRoomId, password) => {
     const key = await deriveAESKey(password, targetRoomId);
 
+    setDoc((prevDoc) => {
+      prevDoc.destroy();
+      return new Y.Doc();
+    });
     setRoomId(targetRoomId);
     setAesKey(key);
     setIsCreator(false);
@@ -1261,12 +1652,22 @@ export default function App() {
 
   const handleUnlockJoin = async (password) => {
     const key = await deriveAESKey(password, roomId);
+    setDoc((prevDoc) => {
+      prevDoc.destroy();
+      return new Y.Doc();
+    });
     setAesKey(key);
     setIsCreator(false);
     setViewState('SHARED');
   };
 
-  const handleStopShare = useCallback(() => {
+  const handleStopShare = useCallback((resetDocument = false) => {
+    if (resetDocument === true) {
+      setDoc((prevDoc) => {
+        prevDoc.destroy();
+        return new Y.Doc();
+      });
+    }
     setViewState('LOCAL');
     setRoomId(null);
     setAesKey(null);
@@ -1285,7 +1686,7 @@ export default function App() {
         <UnlockScreen
           roomId={roomId}
           onUnlock={handleUnlockJoin}
-          onCancel={handleStopShare}
+          onCancel={() => handleStopShare(true)}
         />
       </>
     );
