@@ -10,7 +10,7 @@ import {
   Shield, ShieldAlert, Share2, Copy, Check, Lock, Unlock, 
   FileText, FileEdit, Users, Download, ChevronDown,
   Bold, Italic, Underline as UnderlineIcon, Strikethrough, Heading1, Heading2, Code, Quote, Undo, Redo,
-  Eye, EyeOff, Plus
+  Eye, EyeOff, Plus, Edit3
 } from 'lucide-react';
 import './App.css';
 
@@ -71,9 +71,57 @@ async function decryptData(blob, aesKey) {
 // ==========================================
 // 2. THANH CÔNG CỤ SOẠN THẢO (Rich Text Toolbar)
 // ==========================================
-function EditorToolbar({ editor }) {
+function EditorToolbar({
+  editor,
+  isReadOnly,
+  isEnforcedByOwner,
+  onToggleReadOnly,
+  isCreator,
+  isShared,
+  isLockedForViewers,
+  onToggleLockForViewers,
+}) {
   if (!editor) return null;
 
+  // Trường hợp 1: Người xem bị Chủ phòng khóa cứng quyền sửa
+  if (isEnforcedByOwner) {
+    return (
+      <div className="flex items-center justify-between p-2.5 px-4 border-b border-amber-200/80 bg-amber-50/80 text-amber-900 rounded-t-2xl text-xs transition-all">
+        <div className="flex items-center gap-2">
+          <Lock className="w-4 h-4 text-amber-600 flex-shrink-0" />
+          <span className="font-semibold text-amber-900">Chế độ chỉ đọc</span>
+          <span className="text-amber-700 hidden sm:inline">— Chủ sở hữu đã khóa chỉnh sửa đối với người xem.</span>
+        </div>
+        <span className="text-[11px] font-semibold bg-amber-200/80 text-amber-800 px-2.5 py-1 rounded-md flex items-center gap-1 shadow-xs">
+          <Lock className="w-3 h-3 text-amber-700" /> Chỉ xem (View-only)
+        </span>
+      </div>
+    );
+  }
+
+  // Trường hợp 2: Chế độ tự khóa bàn phím cá nhân
+  if (isReadOnly) {
+    return (
+      <div className="flex items-center justify-between p-2.5 px-4 border-b border-amber-200/80 bg-amber-50/80 text-amber-900 rounded-t-2xl text-xs transition-all">
+        <div className="flex items-center gap-2">
+          <Lock className="w-4 h-4 text-amber-600 flex-shrink-0" />
+          <span className="font-semibold text-amber-900">Chế độ chỉ đọc</span>
+          <span className="text-amber-700 hidden sm:inline">— Bàn phím đã khóa để tránh vô tình chỉnh sửa.</span>
+        </div>
+        <button
+          type="button"
+          onClick={onToggleReadOnly}
+          className="px-3 py-1.5 bg-white hover:bg-amber-100/60 text-amber-900 border border-amber-300 rounded-lg font-medium shadow-xs transition-all flex items-center gap-1.5"
+          title="Bật lại chế độ chỉnh sửa"
+        >
+          <Edit3 className="w-3.5 h-3.5 text-amber-700" />
+          <span>Bật chỉnh sửa</span>
+        </button>
+      </div>
+    );
+  }
+
+  // Trường hợp 3: Thanh công cụ soạn thảo bình thường
   return (
     <div className="flex flex-wrap items-center gap-1 p-2 border-b border-gray-200 bg-gray-50/80 text-gray-700 rounded-t-2xl">
       {/* Hoàn tác / Làm lại */}
@@ -171,6 +219,51 @@ function EditorToolbar({ editor }) {
       >
         <Code className="w-4 h-4" />
       </button>
+
+      {/* Các nút điều khiển quyền & Chỉ đọc ở góc phải */}
+      <div className="ml-auto flex items-center gap-1.5">
+        {/* Nút phân quyền dành riêng cho Chủ phòng khi ở chế độ SHARED */}
+        {isShared && isCreator && (
+          <button
+            type="button"
+            onClick={onToggleLockForViewers}
+            className={`px-2.5 py-1 text-xs rounded-lg border shadow-xs transition-all flex items-center gap-1.5 ${
+              isLockedForViewers
+                ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border-amber-300 font-semibold'
+                : 'bg-white hover:bg-gray-100 text-gray-700 border-gray-200 font-medium'
+            }`}
+            title={
+              isLockedForViewers
+                ? 'Đang khóa: Người truy cập qua link chỉ có quyền đọc. Bấm để mở quyền sửa.'
+                : 'Mọi người đều có thể cùng sửa. Bấm để khóa quyền sửa của người xem (chuyển sang chỉ đọc).'
+            }
+          >
+            {isLockedForViewers ? (
+              <>
+                <Lock className="w-3.5 h-3.5 text-amber-700" />
+                <span>Đang khóa người xem</span>
+              </>
+            ) : (
+              <>
+                <Unlock className="w-3.5 h-3.5 text-green-600" />
+                <span className="hidden sm:inline">Khóa người xem</span>
+                <span className="sm:hidden">Khóa</span>
+              </>
+            )}
+          </button>
+        )}
+
+        {/* Nút tự khóa bàn phím cá nhân */}
+        <button
+          type="button"
+          onClick={onToggleReadOnly}
+          className="px-2.5 py-1 text-xs font-medium text-gray-600 bg-white hover:bg-gray-100 hover:text-gray-900 border border-gray-200 rounded-lg shadow-xs transition-all flex items-center gap-1.5"
+          title="Khóa bàn phím cá nhân, chuyển sang chế độ chỉ đọc"
+        >
+          <Eye className="w-3.5 h-3.5 text-gray-500" />
+          <span className="hidden sm:inline">Chỉ đọc</span>
+        </button>
+      </div>
     </div>
   );
 }
@@ -324,7 +417,7 @@ function UnlockScreen({ roomId, onUnlock }) {
 // ==========================================
 // 4. KHÔNG GIAN LÀM VIỆC CHÍNH (Workspace)
 // ==========================================
-function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }) {
+function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest, initialReadOnly = false }) {
   const [provider, setProvider] = useState(null);
   const [isCopied, setIsCopied] = useState(false);
   const [decryptError, setDecryptError] = useState(false);
@@ -332,6 +425,8 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }
   const [title, setTitle] = useState('Văn bản không tiêu đề');
   const [onlineUsers, setOnlineUsers] = useState([]);
   const [isExportOpen, setIsExportOpen] = useState(false);
+  const [isLocalReadOnly, setIsLocalReadOnly] = useState(() => initialReadOnly);
+  const [isLockedForViewers, setIsLockedForViewers] = useState(false);
 
   // Sinh ngẫu nhiên tên và màu hiển thị cho con trỏ cộng tác
   const [currentUser, setCurrentUser] = useState(() => {
@@ -345,6 +440,28 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }
   });
 
   const hasPushedInitial = useRef(false);
+
+  // Đồng bộ cấu hình quyền (chủ phòng khóa người xem) qua doc.getMap('docConfig')
+  useEffect(() => {
+    const docConfig = doc.getMap('docConfig');
+    const syncLockState = () => {
+      const val = docConfig.get('lockedForViewers');
+      if (typeof val === 'boolean') {
+        setIsLockedForViewers(val);
+      }
+    };
+
+    syncLockState();
+    docConfig.observe(syncLockState);
+
+    return () => {
+      docConfig.unobserve(syncLockState);
+    };
+  }, [doc]);
+
+  // Người xem bị ép chỉ đọc nếu chủ phòng bật khóa
+  const isEnforcedByOwner = !isCreator && viewState === 'SHARED' && isLockedForViewers;
+  const effectiveReadOnly = isEnforcedByOwner || isLocalReadOnly;
 
   // Cấu hình extensions cho TipTap (Gắn Collaboration Cursor khi có provider)
   const extensions = [
@@ -363,6 +480,7 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }
 
   const editor = useEditor(
     {
+      editable: !effectiveReadOnly,
       extensions,
       editorProps: {
         attributes: {
@@ -372,6 +490,39 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }
     },
     [provider]
   );
+
+  // Cập nhật trạng thái editable khi effectiveReadOnly thay đổi
+  useEffect(() => {
+    if (editor && !editor.isDestroyed) {
+      editor.setEditable(!effectiveReadOnly);
+    }
+  }, [editor, effectiveReadOnly]);
+
+  // Chủ phòng bật / tắt khóa quyền sửa của người xem
+  const handleToggleLockForViewers = () => {
+    if (!isCreator) return;
+    const docConfig = doc.getMap('docConfig');
+    const nextVal = !isLockedForViewers;
+    doc.transact(() => {
+      docConfig.set('lockedForViewers', nextVal);
+    });
+  };
+
+  // Tự khóa / mở bàn phím cá nhân
+  const toggleLocalReadOnly = () => {
+    if (isEnforcedByOwner) return; // Nếu bị chủ phòng khóa thì người xem không thể tự mở
+    setIsLocalReadOnly(prev => {
+      const next = !prev;
+      const url = new URL(window.location);
+      if (next) {
+        url.searchParams.set('mode', 'readonly');
+      } else {
+        url.searchParams.delete('mode');
+      }
+      window.history.replaceState({}, '', url);
+      return next;
+    });
+  };
 
   // Tính toán số từ và ký tự theo thời gian thực
   const editorText = editor ? editor.getText() : '';
@@ -505,6 +656,14 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }
     // BẮT THAO TÁC GÕ TẠI LOCAL & ĐẨY LÊN MẠNG
     const handleLocalUpdate = async (update) => {
       if (isApplyingRemote || decryptError) return;
+
+      // Bảo vệ: Nếu là người xem và chủ phòng đang khóa quyền sửa, chặn không gửi update lên mạng
+      const docConfig = doc.getMap('docConfig');
+      if (!isCreator && docConfig.get('lockedForViewers')) {
+        console.warn('[E2EE Security] Bị chặn: Bạn không có quyền chỉnh sửa khi chủ phòng đã khóa.');
+        return;
+      }
+
       try {
         const encrypted = await encryptData(update, aesKey);
         sharedArray.push([encrypted]);
@@ -619,10 +778,13 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }
             <input
               type="text"
               value={title}
-              onChange={handleTitleChange}
+              onChange={effectiveReadOnly ? undefined : handleTitleChange}
+              readOnly={effectiveReadOnly}
               placeholder="Văn bản không tiêu đề"
-              className="text-lg font-bold text-gray-900 leading-tight bg-transparent border-b border-transparent hover:border-gray-300 focus:border-blue-500 focus:outline-none transition-all px-1 py-0.5 rounded w-56 sm:w-80 truncate"
-              title="Nhấp để sửa tiêu đề văn bản (tự động đồng bộ E2EE)"
+              className={`text-lg font-bold text-gray-900 leading-tight bg-transparent border-b border-transparent ${
+                effectiveReadOnly ? 'cursor-default' : 'hover:border-gray-300 focus:border-blue-500 focus:outline-none'
+              } transition-all px-1 py-0.5 rounded w-56 sm:w-80 truncate`}
+              title={effectiveReadOnly ? 'Văn bản đang ở chế độ chỉ đọc (khóa tiêu đề)' : 'Nhấp để sửa tiêu đề văn bản (tự động đồng bộ E2EE)'}
             />
             <div className="flex items-center gap-2 text-xs font-medium mt-0.5 px-1">
               {viewState === 'LOCAL' ? (
@@ -646,11 +808,32 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }
                   <Shield className="w-3 h-3" /> {syncStatus}
                 </span>
               )}
+
+              {isEnforcedByOwner ? (
+                <span className="text-amber-800 bg-amber-100/80 px-2 py-0.5 rounded-full flex items-center gap-1 font-medium">
+                  <Lock className="w-3 h-3 text-amber-700" /> Bị khóa bởi chủ phòng
+                </span>
+              ) : effectiveReadOnly ? (
+                <span className="text-amber-800 bg-amber-100/80 px-2 py-0.5 rounded-full flex items-center gap-1 font-medium">
+                  <Lock className="w-3 h-3 text-amber-700" /> Chỉ đọc
+                </span>
+              ) : isCreator && isLockedForViewers ? (
+                <span className="text-blue-800 bg-blue-100/80 px-2 py-0.5 rounded-full flex items-center gap-1 font-medium">
+                  <Lock className="w-3 h-3 text-blue-700" /> Đang khóa người xem
+                </span>
+              ) : null}
             </div>
           </div>
         </div>
 
         <div className="flex items-center gap-2.5">
+          {/* Huy hiệu Chủ phòng */}
+          {viewState === 'SHARED' && isCreator && (
+            <span className="hidden md:inline-flex items-center px-2 py-1 rounded-md text-xs font-semibold bg-gray-900 text-white shadow-xs">
+              Chủ phòng
+            </span>
+          )}
+
           {/* Nút Tạo văn bản mới */}
           <button
             type="button"
@@ -795,7 +978,16 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest }
         ) : (
           <div className="bg-white border border-gray-200 rounded-2xl shadow-sm flex-1 flex flex-col overflow-hidden">
             {/* Thanh công cụ soạn thảo */}
-            <EditorToolbar editor={editor} />
+            <EditorToolbar 
+              editor={editor} 
+              isReadOnly={effectiveReadOnly}
+              isEnforcedByOwner={isEnforcedByOwner}
+              onToggleReadOnly={toggleLocalReadOnly}
+              isCreator={isCreator}
+              isShared={viewState === 'SHARED'}
+              isLockedForViewers={isLockedForViewers}
+              onToggleLockForViewers={handleToggleLockForViewers}
+            />
             
             {/* Vùng gõ nội dung */}
             <div className="flex-1 overflow-y-auto">
@@ -822,11 +1014,15 @@ export default function App() {
   const [doc] = useState(() => new Y.Doc());
   const urlParams = new URLSearchParams(window.location.search);
   const initialRoomId = urlParams.get('room');
+  const initialReadOnly = urlParams.get('mode') === 'readonly' || urlParams.get('mode') === 'view';
 
   const [viewState, setViewState] = useState(initialRoomId ? 'LOCKED' : 'LOCAL');
   const [roomId, setRoomId] = useState(initialRoomId);
   const [aesKey, setAesKey] = useState(null);
-  const [isCreator, setIsCreator] = useState(false);
+  const [isCreator, setIsCreator] = useState(() => {
+    if (!initialRoomId) return true; // Nếu đang ở chế độ bản nháp cục bộ thì người dùng là người tạo
+    return sessionStorage.getItem('e2ee_creator_' + initialRoomId) === 'true';
+  });
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
 
   // Kịch bản A: Người dùng tạo văn bản mới và bật chia sẻ
@@ -834,6 +1030,7 @@ export default function App() {
     const newRoomId = crypto.randomUUID().split('-')[0]; // Dùng 8 ký tự đầu của UUID cho gọn
     const key = await deriveAESKey(password, newRoomId);
     
+    sessionStorage.setItem('e2ee_creator_' + newRoomId, 'true');
     setRoomId(newRoomId);
     setAesKey(key);
     setIsCreator(true);
@@ -846,8 +1043,9 @@ export default function App() {
   // Kịch bản B: Người dùng nhận được link và nhập mật khẩu thủ công
   const handleUnlockJoin = async (password) => {
     const key = await deriveAESKey(password, roomId);
+    const wasCreator = sessionStorage.getItem('e2ee_creator_' + roomId) === 'true';
     setAesKey(key);
-    setIsCreator(false);
+    setIsCreator(wasCreator);
     setViewState('SHARED');
   };
 
@@ -863,6 +1061,7 @@ export default function App() {
         roomId={roomId} 
         aesKey={aesKey} 
         isCreator={isCreator}
+        initialReadOnly={initialReadOnly}
         onShareRequest={() => setIsShareModalOpen(true)}
       />
       
