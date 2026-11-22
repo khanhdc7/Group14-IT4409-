@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import * as Y from 'yjs';
 import { WebsocketProvider } from 'y-websocket';
 import { useEditor, EditorContent } from '@tiptap/react';
-import { Node, Mark, mergeAttributes } from '@tiptap/core';
+import { Extension, Node, Mark, mergeAttributes } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import Collaboration from '@tiptap/extension-collaboration';
 import CollaborationCursor from '@tiptap/extension-collaboration-cursor';
@@ -43,9 +43,14 @@ import {
   AlignLeft,
   AlignCenter,
   AlignRight,
-  Trash2
+  Trash2,
+  Eye,
+  EyeOff,
+  Plus,
+  Edit3
 } from 'lucide-react';
 import './index.css';
+import './App.css';
 
 // Extension gạch chân (Underline) cho TipTap
 const Underline = Mark.create({
@@ -153,6 +158,48 @@ const FontSize = Mark.create({
   },
 });
 
+// Extension đổi phông chữ (FontFamily) cho TipTap
+const FontFamily = Mark.create({
+  name: 'fontFamily',
+  addAttributes() {
+    return {
+      family: {
+        default: null,
+        parseHTML: (element) => element.style.fontFamily?.replace(/['"]+/g, '') || null,
+        renderHTML: (attributes) => {
+          if (!attributes.family) return {};
+          return { style: `font-family: ${attributes.family}` };
+        },
+      },
+    };
+  },
+  parseHTML() {
+    return [
+      {
+        tag: 'span',
+        getAttrs: (element) => (element.style.fontFamily ? {} : false),
+      },
+    ];
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ['span', mergeAttributes(HTMLAttributes), 0];
+  },
+  addCommands() {
+    return {
+      setFontFamily:
+        (family) =>
+        ({ commands }) => {
+          if (!family) return commands.unsetMark(this.name);
+          return commands.setMark(this.name, { family });
+        },
+      unsetFontFamily:
+        () =>
+        ({ commands }) =>
+          commands.unsetMark(this.name),
+    };
+  },
+});
+
 // Extension hình ảnh (CustomImage) hỗ trợ kéo thả vị trí, căn lề và chỉnh kích thước
 const CustomImage = Node.create({
   name: 'image',
@@ -227,6 +274,316 @@ const CustomImage = Node.create({
         (options) =>
         ({ commands }) =>
           commands.updateAttributes(this.name, options),
+    };
+  },
+});
+
+// ==========================================
+// EXTENSION GẠCH ĐẦU DÒNG THÔNG MINH (SmartBullet)
+// ==========================================
+const ROMAN_VALUES = [
+  ['M', 1000],
+  ['CM', 900],
+  ['D', 500],
+  ['CD', 400],
+  ['C', 100],
+  ['XC', 90],
+  ['L', 50],
+  ['XL', 40],
+  ['X', 10],
+  ['IX', 9],
+  ['V', 5],
+  ['IV', 4],
+  ['I', 1],
+];
+
+function romanToInt(roman) {
+  let result = 0;
+  let i = 0;
+  const s = roman.toUpperCase();
+  for (const [symbol, val] of ROMAN_VALUES) {
+    while (s.startsWith(symbol, i)) {
+      result += val;
+      i += symbol.length;
+    }
+  }
+  return result;
+}
+
+function intToRoman(num) {
+  if (num <= 0 || num >= 4000) return String(num);
+  let result = '';
+  let n = num;
+  for (const [symbol, val] of ROMAN_VALUES) {
+    while (n >= val) {
+      result += symbol;
+      n -= val;
+    }
+  }
+  return result;
+}
+
+const BULLET_MARKER_PATTERN = '[-+*•◦▪→]|\\d+\\.|[a-z]\\.|[A-Z]\\.|[IVXLCDM]+\\.';
+const BULLET_FULL_REGEX = new RegExp(`^([ \\t]*)(${BULLET_MARKER_PATTERN})([ \\t]+)(.*)$`);
+const BULLET_EMPTY_REGEX = new RegExp(`^([ \\t]*)(${BULLET_MARKER_PATTERN})([ \\t]*)$`);
+
+function getNextBulletMarker(marker, prevMarker = null) {
+  // 1. Ký hiệu cố định (-, +, *, •, ◦, ▪, →)
+  if (['-', '+', '*', '•', '◦', '▪', '→'].includes(marker)) {
+    return marker;
+  }
+  // 2. Số thứ tự (1., 2., 3....)
+  if (/^\d+\.$/.test(marker)) {
+    return `${parseInt(marker, 10) + 1}.`;
+  }
+  // 3. Chữ cái thường (a., b., c....)
+  if (/^[a-z]\.$/.test(marker)) {
+    const code = marker.charCodeAt(0);
+    const nextChar = code < 122 ? String.fromCharCode(code + 1) : 'a';
+    return `${nextChar}.`;
+  }
+  // 4. Số La Mã (I., II., III., IV., V....) hoặc chữ cái in hoa (A., B., C....)
+  if (/^[IVXLCDM]+\.$/.test(marker)) {
+    const rawRoman = marker.slice(0, -1);
+    const isMultiCharRoman = rawRoman.length > 1;
+    const isRomanSequence =
+      isMultiCharRoman ||
+      (marker === 'I.' && prevMarker !== 'H.') ||
+      (marker === 'V.' && prevMarker === 'IV.') ||
+      (marker === 'X.' && prevMarker === 'IX.');
+
+    if (isRomanSequence) {
+      const val = romanToInt(rawRoman);
+      return `${intToRoman(val + 1)}.`;
+    }
+  }
+  if (/^[A-Z]\.$/.test(marker)) {
+    const code = marker.charCodeAt(0);
+    const nextChar = code < 90 ? String.fromCharCode(code + 1) : 'A';
+    return `${nextChar}.`;
+  }
+  return marker;
+}
+
+const SmartBullet = Extension.create({
+  name: 'smartBullet',
+
+  addCommands() {
+    return {
+      setSmartBullet:
+        (marker) =>
+        ({ state, dispatch }) => {
+          const { selection } = state;
+          const { $from } = selection;
+          if ($from.parent.type.name !== 'paragraph') return false;
+
+          const paragraphText = $from.parent.textContent;
+          const blockStart = $from.start();
+          const existingMatch =
+            paragraphText.match(BULLET_FULL_REGEX) ||
+            paragraphText.match(BULLET_EMPTY_REGEX);
+
+          const tr = state.tr;
+          if (existingMatch) {
+            const [, leadingIndent, oldMarker, afterSpace] = existingMatch;
+            const replaceFrom = blockStart + leadingIndent.length;
+            const replaceTo = replaceFrom + oldMarker.length + (afterSpace ? afterSpace.length : 0);
+            if (oldMarker === marker) {
+              // Nếu chọn lại đúng loại gạch đầu dòng đang có thì gỡ bỏ
+              tr.delete(replaceFrom, replaceTo);
+            } else {
+              // Đổi sang loại gạch đầu dòng mới nhưng giữ nguyên khoảng trắng đầu dòng
+              const spaceAfter = afterSpace && afterSpace.length > 0 ? afterSpace : ' ';
+              tr.insertText(`${marker}${spaceAfter}`, replaceFrom, replaceTo);
+            }
+          } else {
+            const indentMatch = paragraphText.match(/^([ \t]*)/);
+            const leadingIndent = indentMatch ? indentMatch[1] : '';
+            const insertPos = blockStart + leadingIndent.length;
+            tr.insertText(`${marker} `, insertPos);
+          }
+
+          if (dispatch) {
+            dispatch(tr.scrollIntoView());
+          }
+          return true;
+        },
+      unsetSmartBullet:
+        () =>
+        ({ state, dispatch }) => {
+          const { selection } = state;
+          const { $from } = selection;
+          if ($from.parent.type.name !== 'paragraph') return false;
+
+          const paragraphText = $from.parent.textContent;
+          const blockStart = $from.start();
+          const existingMatch =
+            paragraphText.match(BULLET_FULL_REGEX) ||
+            paragraphText.match(BULLET_EMPTY_REGEX);
+
+          if (!existingMatch) return false;
+          const [, leadingIndent, oldMarker, afterSpace] = existingMatch;
+          const deleteFrom = blockStart;
+          const deleteTo =
+            blockStart + leadingIndent.length + oldMarker.length + (afterSpace ? afterSpace.length : 0);
+
+          if (dispatch) {
+            dispatch(state.tr.delete(deleteFrom, deleteTo).scrollIntoView());
+          }
+          return true;
+        },
+    };
+  },
+
+  addKeyboardShortcuts() {
+    return {
+      Enter: () => {
+        const { state, view } = this.editor;
+        const { selection } = state;
+        const { $from, empty } = selection;
+        if (!empty || $from.parent.type.name !== 'paragraph') return false;
+
+        const paragraphText = $from.parent.textContent;
+        const blockStart = $from.start();
+        const blockEnd = $from.end();
+
+        // Nếu dòng chỉ có gạch đầu dòng mà chưa nhập nội dung -> nhấn Enter sẽ xóa gạch đầu dòng để thoát danh sách
+        const emptyBulletMatch = paragraphText.match(BULLET_EMPTY_REGEX);
+        if (emptyBulletMatch) {
+          const tr = state.tr.delete(blockStart, blockEnd);
+          view.dispatch(tr.scrollIntoView());
+          return true;
+        }
+
+        const match = paragraphText.match(BULLET_FULL_REGEX);
+        if (!match) return false;
+
+        const [, leadingIndent, marker, afterBulletSpace] = match;
+
+        // Nếu con trỏ đang đứng trước gạch đầu dòng thì xuống dòng bình thường
+        if ($from.parentOffset < leadingIndent.length + marker.length) {
+          return false;
+        }
+
+        // Tìm gạch đầu dòng của dòng đầu tiên trong chuỗi danh sách hiện tại để căn lề ngang bằng với gạch đầu dòng đầu tiên
+        let firstLineIndent = leadingIndent;
+        let prevMarker = null;
+        const currentIndex = $from.index(0);
+
+        if (currentIndex > 0) {
+          const prevNode = state.doc.child(currentIndex - 1);
+          if (prevNode && prevNode.type.name === 'paragraph') {
+            const prevMatch = prevNode.textContent.match(BULLET_FULL_REGEX);
+            if (prevMatch) prevMarker = prevMatch[2];
+          }
+
+          for (let i = currentIndex - 1; i >= 0; i--) {
+            const node = state.doc.child(i);
+            if (node && node.type.name === 'paragraph') {
+              const m =
+                node.textContent.match(BULLET_FULL_REGEX) ||
+                node.textContent.match(BULLET_EMPTY_REGEX);
+              if (m) {
+                firstLineIndent = m[1];
+              } else {
+                break;
+              }
+            } else {
+              break;
+            }
+          }
+        }
+
+        const nextMarker = getNextBulletMarker(marker, prevMarker);
+        const nextPrefix = `${firstLineIndent}${nextMarker}${afterBulletSpace}`;
+
+        const tr = state.tr.split(selection.from);
+        tr.insertText(nextPrefix, tr.selection.from);
+        view.dispatch(tr.scrollIntoView());
+        return true;
+      },
+
+      Tab: () => {
+        const { state, view } = this.editor;
+        const { selection } = state;
+        const { $from } = selection;
+        if ($from.parent.type.name !== 'paragraph') return false;
+
+        const paragraphText = $from.parent.textContent;
+        const blockStart = $from.start();
+        const isBulletLine =
+          BULLET_FULL_REGEX.test(paragraphText) ||
+          BULLET_EMPTY_REGEX.test(paragraphText);
+
+        if (isBulletLine) {
+          // Chèn 4 khoảng trắng vào đầu dòng (trước gạch đầu dòng) để chỉnh khoảng trống
+          const tr = state.tr.insertText('    ', blockStart);
+          view.dispatch(tr.scrollIntoView());
+          return true;
+        }
+
+        const tr = state.tr.insertText('    ', selection.from, selection.to);
+        view.dispatch(tr.scrollIntoView());
+        return true;
+      },
+
+      'Shift-Tab': () => {
+        const { state, view } = this.editor;
+        const { selection } = state;
+        const { $from } = selection;
+        if ($from.parent.type.name !== 'paragraph') return false;
+
+        const paragraphText = $from.parent.textContent;
+        const blockStart = $from.start();
+        const leadingMatch = paragraphText.match(/^( {1,4}|\t)/);
+        if (leadingMatch) {
+          const removeLen = leadingMatch[0].length;
+          const tr = state.tr.delete(blockStart, blockStart + removeLen);
+          view.dispatch(tr.scrollIntoView());
+        }
+        return true;
+      },
+
+      Space: () => {
+        const { state, view } = this.editor;
+        const { selection } = state;
+        const { $from, empty } = selection;
+        if (!empty || $from.parent.type.name !== 'paragraph') return false;
+
+        const paragraphText = $from.parent.textContent;
+        const blockStart = $from.start();
+        const emptyBulletMatch = paragraphText.match(BULLET_EMPTY_REGEX);
+
+        // Khi vừa tạo gạch đầu dòng (chưa gõ chữ phía sau), nhấn Space sẽ đẩy gạch đầu dòng sang phải 1 khoảng trắng
+        if (emptyBulletMatch) {
+          const tr = state.tr.insertText(' ', blockStart);
+          view.dispatch(tr.scrollIntoView());
+          return true;
+        }
+        return false;
+      },
+
+      Backspace: () => {
+        const { state, view } = this.editor;
+        const { selection } = state;
+        const { $from, empty } = selection;
+        if (!empty || $from.parent.type.name !== 'paragraph') return false;
+
+        const paragraphText = $from.parent.textContent;
+        const blockStart = $from.start();
+        const emptyBulletMatch = paragraphText.match(BULLET_EMPTY_REGEX);
+
+        // Nếu đang ở dòng gạch đầu dòng trống có khoảng trắng phía trước, Backspace sẽ lùi gạch đầu dòng về trái 1 khoảng trắng
+        if (emptyBulletMatch && $from.parentOffset === paragraphText.length) {
+          const leadingIndent = emptyBulletMatch[1];
+          if (leadingIndent.length > 0) {
+            const tr = state.tr.delete(blockStart, blockStart + 1);
+            view.dispatch(tr.scrollIntoView());
+            return true;
+          }
+        }
+        return false;
+      },
     };
   },
 });
@@ -352,22 +709,104 @@ const FONT_SIZES = [
   { label: '48px', value: '48px' },
 ];
 
+const FONT_FAMILIES = [
+  { label: 'Arial', value: 'Arial, Helvetica, sans-serif' },
+  { label: 'Times New Roman', value: 'Times New Roman, Times, serif' },
+  { label: 'Comic Sans MS', value: 'Comic Sans MS, Comic Sans, cursive' },
+  { label: 'Courier New', value: 'Courier New, Courier, monospace' },
+  { label: 'Georgia', value: 'Georgia, serif' },
+];
+
+const BULLET_TYPES = [
+  { marker: '-', label: 'Gạch ngang', preview: '- Văn bản' },
+  { marker: '+', label: 'Dấu cộng', preview: '+ Văn bản' },
+  { marker: '*', label: 'Dấu sao', preview: '* Văn bản' },
+  { marker: '•', label: 'Chấm tròn', preview: '• Văn bản' },
+  { marker: '◦', label: 'Tròn rỗng', preview: '◦ Văn bản' },
+  { marker: '▪', label: 'Hình vuông', preview: '▪ Văn bản' },
+  { marker: '→', label: 'Mũi tên', preview: '→ Văn bản' },
+  { marker: '1.', label: 'Số thứ tự', preview: '1. 2. 3.' },
+  { marker: 'a.', label: 'Chữ thường', preview: 'a. b. c.' },
+  { marker: 'A.', label: 'Chữ in hoa', preview: 'A. B. C.' },
+  { marker: 'I.', label: 'Số La Mã', preview: 'I. II. III.' },
+];
+
 // ==========================================
 // 2. THANH CÔNG CỤ SOẠN THẢO (Rich Text Toolbar)
 // ==========================================
-function EditorToolbar({ editor, onShowToast }) {
+function EditorToolbar({
+  editor,
+  onShowToast,
+  isReadOnly,
+  isEnforcedByOwner,
+  onToggleReadOnly,
+  isCreator,
+  isShared,
+  isLockedForViewers,
+  onToggleLockForViewers,
+}) {
   const [isColorOpen, setIsColorOpen] = useState(false);
   const [isImageOpen, setIsImageOpen] = useState(false);
+  const [isBulletOpen, setIsBulletOpen] = useState(false);
   const [imageUrl, setImageUrl] = useState('');
   const savedPosRef = useRef(null);
   const fileInputRef = useRef(null);
 
   if (!editor) return null;
 
+  // Trường hợp 1: Người xem bị Chủ phòng khóa cứng quyền sửa
+  if (isEnforcedByOwner) {
+    return (
+      <div className="flex items-center justify-between p-2.5 px-4 border-b border-amber-200/80 bg-amber-50/80 text-amber-900 rounded-t-2xl text-xs transition-all">
+        <div className="flex items-center gap-2">
+          <Lock className="w-4 h-4 text-amber-600 flex-shrink-0" />
+          <span className="font-semibold text-amber-900">Chế độ chỉ đọc</span>
+          <span className="text-amber-700 hidden sm:inline">— Chủ sở hữu đã khóa chỉnh sửa đối với người xem.</span>
+        </div>
+        <span className="text-[11px] font-semibold bg-amber-200/80 text-amber-800 px-2.5 py-1 rounded-md flex items-center gap-1 shadow-xs">
+          <Lock className="w-3 h-3 text-amber-700" /> Chỉ xem (View-only)
+        </span>
+      </div>
+    );
+  }
+
+  // Trường hợp 2: Chế độ tự khóa bàn phím cá nhân
+  if (isReadOnly) {
+    return (
+      <div className="flex items-center justify-between p-2.5 px-4 border-b border-amber-200/80 bg-amber-50/80 text-amber-900 rounded-t-2xl text-xs transition-all">
+        <div className="flex items-center gap-2">
+          <Lock className="w-4 h-4 text-amber-600 flex-shrink-0" />
+          <span className="font-semibold text-amber-900">Chế độ chỉ đọc</span>
+          <span className="text-amber-700 hidden sm:inline">— Bàn phím đã khóa để tránh vô tình chỉnh sửa.</span>
+        </div>
+        <button
+          type="button"
+          onClick={onToggleReadOnly}
+          className="px-3 py-1.5 bg-white hover:bg-amber-100/60 text-amber-900 border border-amber-300 rounded-lg font-medium shadow-xs transition-all flex items-center gap-1.5"
+          title="Bật lại chế độ chỉnh sửa"
+        >
+          <Edit3 className="w-3.5 h-3.5 text-amber-700" />
+          <span>Bật chỉnh sửa</span>
+        </button>
+      </div>
+    );
+  }
+
   const currentColor = editor.getAttributes('textColor').color || '#1f2937';
   const currentFontSize = editor.getAttributes('fontSize').size || '';
+  const currentFontFamily = editor.getAttributes('fontFamily').family || '';
   const isImageActive = editor.isActive('image');
   const currentImageAttrs = editor.getAttributes('image');
+
+  // Kiểm tra dòng hiện tại đang dùng loại gạch đầu dòng nào
+  const currentLineText =
+    editor.state.selection.$from.parent.type.name === 'paragraph'
+      ? editor.state.selection.$from.parent.textContent
+      : '';
+  const currentBulletMatch =
+    currentLineText.match(BULLET_FULL_REGEX) ||
+    currentLineText.match(BULLET_EMPTY_REGEX);
+  const activeBulletMarker = currentBulletMatch ? currentBulletMatch[2] : null;
 
   const insertImageAtSavedPos = (src, alt = 'Hình ảnh') => {
     if (!src) return;
@@ -460,6 +899,30 @@ function EditorToolbar({ editor, onShowToast }) {
       </button>
 
       <div className="w-[1px] h-5 bg-gray-300 mx-1" />
+
+      {/* Chọn phông chữ (Font Family - 5 phông chữ phổ biến) */}
+      <div className="flex items-center bg-white border border-gray-200 rounded-lg px-2 py-1 shadow-2xs hover:border-gray-300 transition-colors">
+        <select
+          value={currentFontFamily}
+          onChange={(e) => {
+            const family = e.target.value;
+            if (!family) {
+              editor.chain().focus().unsetFontFamily().run();
+            } else {
+              editor.chain().focus().setFontFamily(family).run();
+            }
+          }}
+          className="text-xs font-medium text-gray-700 bg-transparent focus:outline-hidden cursor-pointer pr-1 max-w-[130px]"
+          title="Phông chữ"
+        >
+          <option value="">Phông mặc định</option>
+          {FONT_FAMILIES.map((ff) => (
+            <option key={ff.value} value={ff.value} style={{ fontFamily: ff.value }}>
+              {ff.label}
+            </option>
+          ))}
+        </select>
+      </div>
 
       {/* Chọn cỡ chữ (Font Size) */}
       <div className="flex items-center bg-white border border-gray-200 rounded-lg px-2 py-1 shadow-2xs hover:border-gray-300 transition-colors">
@@ -578,14 +1041,85 @@ function EditorToolbar({ editor, onShowToast }) {
       >
         <Heading2 className="w-4 h-4" />
       </button>
-      <button
-        type="button"
-        onClick={() => editor.chain().focus().toggleBulletList().run()}
-        className={`p-1.5 rounded-lg transition-all ${editor.isActive('bulletList') ? 'bg-blue-600 text-white shadow-xs' : 'hover:bg-white hover:shadow-xs'}`}
-        title="Danh sách gạch đầu dòng"
-      >
-        <List className="w-4 h-4" />
-      </button>
+
+      {/* Menu chọn loại Danh sách gạch đầu dòng */}
+      <div className="relative">
+        <button
+          type="button"
+          onClick={() => setIsBulletOpen(!isBulletOpen)}
+          className={`px-2 py-1.5 rounded-lg transition-all flex items-center gap-1 ${
+            isBulletOpen || activeBulletMarker
+              ? 'bg-blue-600 text-white shadow-xs'
+              : 'hover:bg-white hover:shadow-xs'
+          }`}
+          title="Danh sách gạch đầu dòng (chọn kiểu -, 1., +, •...)"
+        >
+          <List className="w-4 h-4" />
+          {activeBulletMarker && (
+            <span className="text-[11px] font-mono font-bold px-1 rounded bg-white/20">
+              {activeBulletMarker}
+            </span>
+          )}
+          <ChevronDown className="w-3 h-3 opacity-80" />
+        </button>
+
+        {isBulletOpen && (
+          <>
+            <div className="fixed inset-0 z-20" onClick={() => setIsBulletOpen(false)} />
+            <div className="absolute left-0 mt-2 p-3 bg-white rounded-xl shadow-lg border border-gray-200 z-30 w-64 animate-in fade-in zoom-in-95 duration-100">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">
+                  Chọn kiểu gạch đầu dòng
+                </span>
+                {activeBulletMarker && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      editor.chain().focus().unsetSmartBullet().run();
+                      setIsBulletOpen(false);
+                    }}
+                    className="text-xs text-red-600 hover:underline font-medium"
+                  >
+                    Bỏ gạch
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5 max-h-60 overflow-y-auto">
+                {BULLET_TYPES.map((b) => {
+                  const isSelected = activeBulletMarker === b.marker;
+                  return (
+                    <button
+                      key={b.marker}
+                      type="button"
+                      onClick={() => {
+                        editor.chain().focus().setSmartBullet(b.marker).run();
+                        setIsBulletOpen(false);
+                      }}
+                      className={`px-2.5 py-1.5 rounded-lg text-left text-xs flex items-center justify-between border transition-all ${
+                        isSelected
+                          ? 'bg-blue-50 border-blue-500 text-blue-700 font-semibold'
+                          : 'bg-gray-50/70 hover:bg-blue-50/50 border-gray-200 text-gray-700'
+                      }`}
+                    >
+                      <span className="font-mono font-bold text-blue-600 w-6">
+                        {b.marker}
+                      </span>
+                      <span className="truncate text-[11px] text-gray-600 flex-1">
+                        {b.label}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <p className="text-[11px] text-gray-400 mt-2.5 pt-2 border-t border-gray-100 leading-snug">
+                Mẹo: Nhấn <strong>Tab</strong> hoặc <strong>Space</strong> ở gạch đầu dòng đầu tiên để chỉnh khoảng trống. Nhấn <strong>Enter</strong> để tự động căn thẳng hàng xuống dòng mới.
+              </p>
+            </div>
+          </>
+        )}
+      </div>
 
       <div className="w-[1px] h-5 bg-gray-300 mx-1" />
 
@@ -759,6 +1293,51 @@ function EditorToolbar({ editor, onShowToast }) {
           </button>
         </div>
       )}
+
+      {/* Các nút điều khiển quyền & Chỉ đọc ở góc phải */}
+      <div className="ml-auto flex items-center gap-1.5">
+        {/* Nút phân quyền dành riêng cho Chủ phòng khi ở chế độ SHARED */}
+        {isShared && isCreator && (
+          <button
+            type="button"
+            onClick={onToggleLockForViewers}
+            className={`px-2.5 py-1 text-xs rounded-lg border shadow-xs transition-all flex items-center gap-1.5 ${
+              isLockedForViewers
+                ? 'bg-amber-100 hover:bg-amber-200 text-amber-900 border-amber-300 font-semibold'
+                : 'bg-white hover:bg-gray-100 text-gray-700 border-gray-200 font-medium'
+            }`}
+            title={
+              isLockedForViewers
+                ? 'Đang khóa: Người truy cập qua link chỉ có quyền đọc. Bấm để mở quyền sửa.'
+                : 'Mọi người đều có thể cùng sửa. Bấm để khóa quyền sửa của người xem (chuyển sang chỉ đọc).'
+            }
+          >
+            {isLockedForViewers ? (
+              <>
+                <Lock className="w-3.5 h-3.5 text-amber-700" />
+                <span>Đang khóa người xem</span>
+              </>
+            ) : (
+              <>
+                <Unlock className="w-3.5 h-3.5 text-green-600" />
+                <span className="hidden sm:inline">Khóa người xem</span>
+                <span className="sm:hidden">Khóa</span>
+              </>
+            )}
+          </button>
+        )}
+
+        {/* Nút tự khóa bàn phím cá nhân */}
+        <button
+          type="button"
+          onClick={onToggleReadOnly}
+          className="px-2.5 py-1 text-xs font-medium text-gray-600 bg-white hover:bg-gray-100 hover:text-gray-900 border border-gray-200 rounded-lg shadow-xs transition-all flex items-center gap-1.5"
+          title="Khóa bàn phím cá nhân, chuyển sang chế độ chỉ đọc"
+        >
+          <Eye className="w-3.5 h-3.5 text-gray-500" />
+          <span className="hidden sm:inline">Chỉ đọc</span>
+        </button>
+      </div>
     </div>
   );
 }
@@ -782,56 +1361,97 @@ function Toast({ message, type = 'info', onClose }) {
 
 function ShareModal({ isOpen, onClose, onConfirm }) {
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [error, setError] = useState('');
 
   if (!isOpen) return null;
 
+  const handleClose = () => {
+    setError('');
+    setPassword('');
+    setShowPassword(false);
+    onClose();
+  };
+
   const handleSubmit = (e) => {
     e.preventDefault();
-    if (!password.trim()) return;
-    onConfirm(password.trim());
+    if (!password) return;
+    if (password.length < 6) {
+      setError('Mật khẩu phải có tối thiểu 6 ký tự để bảo vệ chống dò mã (Brute-force).');
+      return;
+    }
+    setError('');
+    onConfirm(password);
     setPassword('');
+    setShowPassword(false);
   };
 
   return (
-    <div className="fixed inset-0 bg-black/50 backdrop-blur-xs z-50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
       <div className="bg-white rounded-xl shadow-2xl max-w-md w-full overflow-hidden animate-in fade-in zoom-in duration-200">
         <div className="bg-blue-600 p-6 text-white text-center">
           <Shield className="w-12 h-12 mx-auto mb-2 opacity-90" />
           <h2 className="text-xl font-bold">Khóa & Chia sẻ Tài liệu</h2>
-          <p className="text-blue-100 text-sm mt-1">Dữ liệu sẽ được mã hóa đầu cuối (E2EE) trước khi rời thiết bị.</p>
+          <p className="text-blue-100 text-sm mt-1">Dữ liệu sẽ được mã hóa đầu cuối (E2EE) trước khi rời khỏi thiết bị này.</p>
         </div>
         <form onSubmit={handleSubmit} className="p-6">
           <div className="mb-6">
             <label className="block text-sm font-medium text-gray-700 mb-2">
-              Tạo mật khẩu mã hóa phòng
+              Tạo mật khẩu mã hóa
             </label>
-            <input
-              type="password"
-              autoFocus
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Nhập mật khẩu..."
-              className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-hidden transition-all text-sm"
-            />
-            <p className="text-xs text-gray-500 mt-2 flex items-start gap-1">
-              <ShieldAlert className="w-4 h-4 text-amber-500 shrink-0" />
-              Hãy nhớ mật khẩu này để gửi kèm mã phòng. Máy chủ KHÔNG lưu mật khẩu và không thể khôi phục.
-            </p>
+            <div className="relative">
+              <input
+                type={showPassword ? 'text' : 'password'}
+                autoFocus
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  if (error && e.target.value.length >= 6) {
+                    setError('');
+                  }
+                }}
+                placeholder="Nhập mật khẩu (tối thiểu 6 ký tự)..."
+                className={`w-full px-4 py-3 pr-11 border rounded-lg focus:ring-2 outline-none transition-all ${
+                  error
+                    ? 'border-red-400 focus:ring-red-300'
+                    : 'border-gray-300 focus:ring-blue-500 focus:border-blue-500'
+                }`}
+              />
+              <button
+                type="button"
+                onClick={() => setShowPassword(!showPassword)}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 transition-colors p-1"
+                title={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+              >
+                {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
+              </button>
+            </div>
+            {error ? (
+              <p className="text-xs text-red-600 mt-2 font-medium flex items-center gap-1">
+                <ShieldAlert className="w-4 h-4 flex-shrink-0 text-red-500" />
+                {error}
+              </p>
+            ) : (
+              <p className="text-xs text-gray-500 mt-2 flex items-start gap-1">
+                <ShieldAlert className="w-4 h-4 text-amber-500 flex-shrink-0" />
+                Mật khẩu tối thiểu 6 ký tự để chống tấn công brute-force.
+              </p>
+            )}
           </div>
           <div className="flex gap-3 justify-end">
             <button
               type="button"
-              onClick={onClose}
-              className="px-5 py-2.5 text-gray-600 hover:bg-gray-100 rounded-lg font-medium transition-colors text-sm"
+              onClick={handleClose}
+              className="px-5 py-2.5 text-gray-600 hover:bg-gray-100 rounded-lg font-medium transition-colors"
             >
               Hủy
             </button>
             <button
               type="submit"
-              disabled={!password.trim()}
-              className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium transition-colors disabled:opacity-50 text-sm"
+              disabled={password.length < 6}
+              className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              Mã hóa & Bắt đầu chia sẻ
+              Mã hóa & Tạo Link
             </button>
           </div>
         </form>
@@ -843,6 +1463,7 @@ function ShareModal({ isOpen, onClose, onConfirm }) {
 function JoinRoomModal({ isOpen, onClose, onJoin }) {
   const [targetRoomId, setTargetRoomId] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
 
   if (!isOpen) return null;
 
@@ -853,6 +1474,7 @@ function JoinRoomModal({ isOpen, onClose, onJoin }) {
     onJoin(cleanRoomId, password.trim());
     setTargetRoomId('');
     setPassword('');
+    setShowPassword(false);
   };
 
   return (
@@ -878,13 +1500,23 @@ function JoinRoomModal({ isOpen, onClose, onJoin }) {
             </div>
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-1">Mật khẩu giải mã</label>
-              <input
-                type="password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Nhập mật khẩu..."
-                className="w-full px-4 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-gray-900 focus:border-gray-900 outline-hidden text-sm"
-              />
+              <div className="relative">
+                <input
+                  type={showPassword ? 'text' : 'password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Nhập mật khẩu..."
+                  className="w-full px-4 py-2.5 pr-11 border border-gray-300 rounded-lg focus:ring-2 focus:ring-gray-900 focus:border-gray-900 outline-hidden text-sm"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 transition-colors p-1"
+                  title={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
             </div>
           </div>
           <div className="flex gap-3 justify-end">
@@ -911,10 +1543,11 @@ function JoinRoomModal({ isOpen, onClose, onJoin }) {
 
 function UnlockScreen({ roomId, onUnlock, onCancel }) {
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    if (password.trim()) onUnlock(password.trim());
+    if (password) onUnlock(password);
   };
 
   return (
@@ -925,32 +1558,44 @@ function UnlockScreen({ roomId, onUnlock, onCancel }) {
         </div>
         <h2 className="text-2xl font-bold text-gray-800 mb-2">Tài liệu đã bị khóa</h2>
         <p className="text-gray-500 mb-6 text-sm">
-          Bạn đang truy cập phòng <span className="font-mono bg-gray-100 px-2 py-0.5 rounded text-gray-700 font-semibold">{roomId}</span>. Vui lòng nhập mật khẩu từ người tạo để giải mã E2EE.
+          Bạn đang truy cập tài liệu <span className="font-mono bg-gray-100 px-2 py-0.5 rounded text-gray-700 font-semibold">{roomId}</span>. Vui lòng nhập mật khẩu từ người tạo để giải mã E2EE.
         </p>
 
         <form onSubmit={handleSubmit}>
-          <input
-            type="password"
-            autoFocus
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="Mật khẩu giải mã..."
-            className="w-full px-4 py-3 border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-hidden text-center mb-4 text-sm"
-          />
-          <div className="flex gap-2.5">
+          <div className="relative mb-4">
+            <input
+              type={showPassword ? 'text' : 'password'}
+              autoFocus
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Mật khẩu giải mã..."
+              className="w-full px-4 py-3 pr-11 border border-gray-300 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none text-center transition-all"
+            />
             <button
               type="button"
-              onClick={onCancel}
-              className="w-1/2 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl font-semibold transition-colors text-sm"
+              onClick={() => setShowPassword(!showPassword)}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 transition-colors p-1"
+              title={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
             >
-              Về bản nháp
+              {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
             </button>
+          </div>
+          <div className="flex gap-2.5">
+            {onCancel && (
+              <button
+                type="button"
+                onClick={onCancel}
+                className="w-1/2 py-3 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-xl font-semibold transition-colors text-sm"
+              >
+                Về bản nháp
+              </button>
+            )}
             <button
               type="submit"
-              disabled={!password.trim()}
-              className="w-1/2 py-2.5 bg-gray-900 hover:bg-gray-800 text-white rounded-xl font-semibold transition-colors flex items-center justify-center gap-2 text-sm disabled:opacity-50"
+              disabled={!password}
+              className={`${onCancel ? 'w-1/2' : 'w-full'} py-3 bg-gray-900 hover:bg-gray-800 text-white rounded-xl font-semibold transition-colors flex items-center justify-center gap-2 disabled:opacity-50`}
             >
-              <Unlock className="w-4 h-4" /> Mở khóa
+              <Unlock className="w-5 h-5" /> Mở khóa ngay
             </button>
           </div>
         </form>
@@ -972,6 +1617,7 @@ function Workspace({
   onJoinRequest,
   onStopShare,
   onShowToast,
+  initialReadOnly = false,
 }) {
   const [provider, setProvider] = useState(null);
   const [isCopied, setIsCopied] = useState(false);
@@ -986,6 +1632,8 @@ function Workspace({
   const [title, setTitle] = useState('Văn bản không tiêu đề');
   const [onlineUsers, setOnlineUsers] = useState([]);
   const [isExportOpen, setIsExportOpen] = useState(false);
+  const [isLocalReadOnly, setIsLocalReadOnly] = useState(() => initialReadOnly);
+  const [isLockedForViewers, setIsLockedForViewers] = useState(false);
 
   // Sinh ngẫu nhiên tên và màu con trỏ người dùng
   const [currentUser, setCurrentUser] = useState(() => {
@@ -1002,14 +1650,45 @@ function Workspace({
   const roomMetaRef = useRef(null);
   const networkDocRef = useRef(null);
 
+  // Đồng bộ cấu hình quyền (chủ phòng khóa người xem) qua doc.getMap('docConfig')
+  useEffect(() => {
+    const docConfig = doc.getMap('docConfig');
+    const syncLockState = () => {
+      const val = docConfig.get('lockedForViewers');
+      if (typeof val === 'boolean') {
+        setIsLockedForViewers(val);
+      } else {
+        setIsLockedForViewers(false);
+      }
+    };
+
+    syncLockState();
+    docConfig.observe(syncLockState);
+
+    return () => {
+      docConfig.unobserve(syncLockState);
+    };
+  }, [doc]);
+
+  // Người xem bị ép chỉ đọc nếu chủ phòng bật khóa
+  const isEnforcedByOwner = !isCreator && viewState === 'SHARED' && isLockedForViewers;
+  const effectiveReadOnly = isEnforcedByOwner || isLocalReadOnly;
+
   // Cấu hình extensions cho TipTap
   const activeProvider = viewState === 'SHARED' ? provider : null;
   const extensions = [
-    StarterKit.configure({ history: false }),
+    StarterKit.configure({
+      history: false,
+      bulletList: false,
+      orderedList: false,
+      listItem: false,
+    }),
     Underline,
     TextColor,
     FontSize,
+    FontFamily,
     CustomImage,
+    SmartBullet,
     Collaboration.configure({ document: doc }),
     ...(activeProvider
       ? [
@@ -1023,12 +1702,14 @@ function Workspace({
 
   const editor = useEditor(
     {
+      editable: !effectiveReadOnly,
       extensions,
       editorProps: {
         attributes: {
           class: 'prose max-w-none focus:outline-hidden min-h-[480px] p-6 text-gray-800 leading-relaxed tiptap',
         },
         handleDrop: (view, event, _slice, moved) => {
+          if (!view.editable) return false;
           if (!moved && event.dataTransfer && event.dataTransfer.files?.length > 0) {
             const imageFiles = Array.from(event.dataTransfer.files).filter((f) =>
               f.type.startsWith('image/')
@@ -1062,6 +1743,7 @@ function Workspace({
           return false;
         },
         handlePaste: (view, event) => {
+          if (!view.editable) return false;
           const files = event.clipboardData?.files;
           if (files && files.length > 0) {
             const imageFiles = Array.from(files).filter((f) =>
@@ -1095,6 +1777,39 @@ function Workspace({
     [activeProvider, doc]
   );
 
+  // Cập nhật trạng thái editable khi effectiveReadOnly thay đổi
+  useEffect(() => {
+    if (editor && !editor.isDestroyed) {
+      editor.setEditable(!effectiveReadOnly);
+    }
+  }, [editor, effectiveReadOnly]);
+
+  // Chủ phòng bật / tắt khóa quyền sửa của người xem
+  const handleToggleLockForViewers = () => {
+    if (!isCreator) return;
+    const docConfig = doc.getMap('docConfig');
+    const nextVal = !isLockedForViewers;
+    doc.transact(() => {
+      docConfig.set('lockedForViewers', nextVal);
+    });
+  };
+
+  // Tự khóa / mở bàn phím cá nhân
+  const toggleLocalReadOnly = () => {
+    if (isEnforcedByOwner) return; // Nếu bị chủ phòng khóa thì người xem không thể tự mở
+    setIsLocalReadOnly((prev) => {
+      const next = !prev;
+      const url = new URL(window.location);
+      if (next) {
+        url.searchParams.set('mode', 'readonly');
+      } else {
+        url.searchParams.delete('mode');
+      }
+      window.history.replaceState({}, '', url);
+      return next;
+    });
+  };
+
   // Tính số từ và ký tự
   const editorText = editor ? editor.getText() : '';
   const charCount = editorText.length;
@@ -1117,6 +1832,11 @@ function Workspace({
       yTitle.unobserve(handleTitleObserve);
     };
   }, [doc]);
+
+  // Cập nhật tiêu đề tab trình duyệt theo thời gian thực
+  useEffect(() => {
+    document.title = `${title.trim() || 'Văn bản không tiêu đề'} - E2EE Docs`;
+  }, [title]);
 
   const handleTitleChange = (e) => {
     const newTitle = e.target.value;
@@ -1273,6 +1993,14 @@ function Workspace({
     // 3. LẮNG NGHE THAO TÁC CỤC BỘ & ĐẨY LÊN MẠNG
     const handleLocalUpdate = async (update, origin) => {
       if (origin === 'remote' || isApplyingRemote || decryptErrorRef.current) return;
+
+      // Bảo vệ: Nếu là người xem và chủ phòng đang khóa quyền sửa, chặn không gửi update lên mạng
+      const docConfig = doc.getMap('docConfig');
+      if (!isCreator && docConfig.get('lockedForViewers')) {
+        console.warn('[E2EE Security] Bị chặn: Bạn không có quyền chỉnh sửa khi chủ phòng đã khóa.');
+        return;
+      }
+
       try {
         const encrypted = await encryptData(update, aesKey);
         sharedArray.push([encrypted]);
@@ -1304,6 +2032,9 @@ function Workspace({
         roomMetaRef.current.set('closed', true);
         sharedArrayRef.current.delete(0, sharedArrayRef.current.length);
       });
+      if (roomId) {
+        sessionStorage.removeItem('e2ee_creator_' + roomId);
+      }
 
       setTimeout(() => {
         onShowToast('Đã huỷ chia sẻ phòng và xóa dữ liệu trên máy chủ.', 'info');
@@ -1377,51 +2108,102 @@ function Workspace({
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 flex flex-col font-sans">
+    <div className="min-h-screen w-full bg-gray-50 flex flex-col font-sans">
       {/* Top Header */}
-      <header className="bg-white border-b border-gray-200 px-6 py-3 flex items-center justify-between sticky top-0 z-10 shadow-xs">
-        <div className="flex items-center gap-3">
+      <header className="bg-white border-b border-gray-200 px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 sticky top-0 z-10 shadow-xs">
+        <div className="flex items-center gap-3 min-w-0">
           <div className="w-10 h-10 bg-gray-900 rounded-lg flex items-center justify-center text-white shrink-0 shadow-xs">
             <FileEdit className="w-5 h-5" />
           </div>
-          <div>
+          <div className="min-w-0">
             <input
               type="text"
               value={title}
-              onChange={handleTitleChange}
+              onChange={effectiveReadOnly ? undefined : handleTitleChange}
+              readOnly={effectiveReadOnly}
               placeholder="Văn bản không tiêu đề"
-              className="text-lg font-bold text-gray-900 leading-tight bg-transparent border-b border-transparent hover:border-gray-300 focus:border-blue-500 focus:outline-hidden transition-all px-1 py-0.5 rounded w-56 sm:w-80 truncate"
-              title="Nhấp để sửa tiêu đề (tự động đồng bộ E2EE)"
+              className={`text-lg font-bold text-gray-900 leading-tight bg-transparent border-b border-transparent ${
+                effectiveReadOnly ? 'cursor-default' : 'hover:border-gray-300 focus:border-blue-500 focus:outline-hidden'
+              } transition-all px-1 py-0.5 rounded w-48 sm:w-64 lg:w-72 truncate`}
+              title={effectiveReadOnly ? 'Văn bản đang ở chế độ chỉ đọc (khóa tiêu đề)' : 'Nhấp để sửa tiêu đề văn bản (tự động đồng bộ E2EE)'}
             />
-            <div className="flex items-center gap-2 text-xs font-medium mt-0.5 px-1">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium mt-0.5 px-1">
               {viewState === 'LOCAL' ? (
-                <span className="text-amber-600 bg-amber-50 px-2 py-0.5 rounded-full flex items-center gap-1">
-                  <FileText className="w-3 h-3" /> Bản nháp cục bộ
+                <span className="text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full flex items-center gap-1.5 font-medium whitespace-nowrap">
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0"></span>
+                  <FileText className="w-3 h-3 shrink-0" /> Bản nháp cục bộ
+                </span>
+              ) : decryptError ? (
+                <span className="text-red-700 bg-red-50 px-2 py-0.5 rounded-full flex items-center gap-1.5 font-medium whitespace-nowrap">
+                  <span className="w-1.5 h-1.5 rounded-full bg-red-500 shrink-0"></span>
+                  <ShieldAlert className="w-3 h-3 shrink-0" /> {syncStatus}
+                </span>
+              ) : syncStatus === 'Đã kết nối E2EE' ? (
+                <span className="text-blue-700 bg-blue-50 px-2 py-0.5 rounded-full flex items-center gap-1.5 font-medium whitespace-nowrap">
+                  <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse shrink-0"></span>
+                  <Shield className="w-3 h-3 shrink-0" /> {syncStatus}
                 </span>
               ) : (
-                <span
-                  className={`px-2 py-0.5 rounded-full flex items-center gap-1 ${
-                    decryptError ? 'text-red-600 bg-red-50' : 'text-blue-600 bg-blue-50'
-                  }`}
-                >
-                  <Shield className="w-3 h-3" /> {syncStatus}
+                <span className="text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full flex items-center gap-1.5 font-medium whitespace-nowrap">
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse shrink-0"></span>
+                  <Shield className="w-3 h-3 shrink-0" /> {syncStatus}
                 </span>
               )}
+
+              {isEnforcedByOwner ? (
+                <span className="text-amber-800 bg-amber-100/80 px-2 py-0.5 rounded-full flex items-center gap-1 font-medium whitespace-nowrap">
+                  <Lock className="w-3 h-3 text-amber-700 shrink-0" /> Bị khóa bởi chủ phòng
+                </span>
+              ) : effectiveReadOnly ? (
+                <span className="text-amber-800 bg-amber-100/80 px-2 py-0.5 rounded-full flex items-center gap-1 font-medium whitespace-nowrap">
+                  <Lock className="w-3 h-3 text-amber-700 shrink-0" /> Chỉ đọc
+                </span>
+              ) : isCreator && isLockedForViewers ? (
+                <span className="text-blue-800 bg-blue-100/80 px-2 py-0.5 rounded-full flex items-center gap-1 font-medium whitespace-nowrap">
+                  <Lock className="w-3 h-3 text-blue-700 shrink-0" /> Đang khóa người xem
+                </span>
+              ) : null}
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Huy hiệu Chủ phòng */}
+          {viewState === 'SHARED' && isCreator && (
+            <span className="hidden md:inline-flex items-center px-2.5 py-1 rounded-md text-xs font-semibold bg-gray-900 text-white shadow-xs whitespace-nowrap shrink-0">
+              Chủ phòng
+            </span>
+          )}
+
+          {/* Nút Tạo văn bản mới */}
+          <button
+            type="button"
+            onClick={() => {
+              if (viewState === 'SHARED') {
+                if (window.confirm('Tạo văn bản mới sẽ rời khỏi phòng hiện tại. Bạn có muốn tiếp tục?')) {
+                  window.location.href = window.location.pathname;
+                }
+              } else {
+                window.location.reload();
+              }
+            }}
+            className="px-2.5 py-1.5 bg-white hover:bg-gray-50 text-gray-700 rounded-lg font-medium text-xs border border-gray-200 shadow-xs transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            title="Tạo văn bản mới"
+          >
+            <Plus className="w-3.5 h-3.5 text-gray-600 shrink-0" />
+            <span className="hidden sm:inline">Tạo mới</span>
+          </button>
+
           {/* Trạng thái người dùng online */}
           {viewState === 'SHARED' && (
-            <div className="flex items-center gap-2 pr-2 border-r border-gray-200">
-              <div className="flex items-center gap-1.5 bg-green-50 text-green-700 px-2.5 py-1 rounded-full text-xs font-semibold border border-green-200">
-                <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse"></span>
+            <div className="flex items-center gap-2 pr-2 border-r border-gray-200 shrink-0">
+              <div className="flex items-center gap-1.5 bg-green-50 text-green-700 px-2.5 py-1 rounded-full text-xs font-semibold border border-green-200 whitespace-nowrap shrink-0">
+                <span className="w-2 h-2 rounded-full bg-green-500 animate-pulse shrink-0"></span>
                 <span className="hidden sm:inline">{onlineUsers.length || 1} trực tuyến</span>
                 <span className="sm:hidden">{onlineUsers.length || 1}</span>
               </div>
 
-              <div className="flex -space-x-1.5 overflow-hidden">
+              <div className="flex -space-x-1.5 overflow-hidden shrink-0">
                 {onlineUsers.map((u) => (
                   <span
                     key={u.clientId}
@@ -1444,28 +2226,31 @@ function Workspace({
                     if (provider) {
                       provider.awareness.setLocalStateField('user', updated);
                     }
+                    if (editor?.commands?.updateUser) {
+                      editor.commands.updateUser(updated);
+                    }
                   }
                 }}
-                className="hidden md:flex items-center gap-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors"
+                className="hidden md:flex items-center gap-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0"
                 title="Bấm để đổi tên hiển thị của bạn"
               >
-                <span className="w-2 h-2 rounded-full" style={{ backgroundColor: currentUser.color }}></span>
+                <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: currentUser.color }}></span>
                 <span className="max-w-[100px] truncate">{currentUser.name}</span>
               </button>
             </div>
           )}
 
           {/* Menu Xuất file */}
-          <div className="relative">
+          <div className="relative shrink-0">
             <button
               type="button"
               onClick={() => setIsExportOpen(!isExportOpen)}
-              className="px-3 py-1.5 bg-white hover:bg-gray-50 text-gray-700 rounded-lg font-medium text-sm border border-gray-200 shadow-xs transition-all flex items-center gap-1.5"
+              className="px-3 py-1.5 bg-white hover:bg-gray-50 text-gray-700 rounded-lg font-medium text-xs sm:text-sm border border-gray-200 shadow-xs transition-all flex items-center gap-1.5 whitespace-nowrap"
               title="Xuất file về máy"
             >
-              <Download className="w-4 h-4 text-gray-600" />
+              <Download className="w-4 h-4 text-gray-600 shrink-0" />
               <span className="hidden sm:inline">Xuất</span>
-              <ChevronDown className="w-3.5 h-3.5 text-gray-400" />
+              <ChevronDown className="w-3.5 h-3.5 text-gray-400 shrink-0" />
             </button>
 
             {isExportOpen && (
@@ -1503,26 +2288,26 @@ function Workspace({
 
           {/* Nhóm điều khiển Chia sẻ / Kết nối */}
           {viewState === 'LOCAL' ? (
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 onClick={onJoinRequest}
-                className="px-3.5 py-1.5 bg-white hover:bg-gray-50 text-gray-700 rounded-lg font-medium text-sm border border-gray-200 shadow-xs transition-colors flex items-center gap-1.5"
+                className="px-3.5 py-1.5 bg-white hover:bg-gray-50 text-gray-700 rounded-lg font-medium text-xs sm:text-sm border border-gray-200 shadow-xs transition-colors flex items-center gap-1.5 whitespace-nowrap"
               >
-                <LogIn className="w-4 h-4" />
+                <LogIn className="w-4 h-4 shrink-0" />
                 <span className="hidden sm:inline">Vào phòng bằng mã</span>
               </button>
               <button
                 onClick={onShareRequest}
-                className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium text-sm transition-colors flex items-center gap-1.5 shadow-xs"
+                className="px-4 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium text-xs sm:text-sm transition-colors flex items-center gap-1.5 shadow-xs whitespace-nowrap"
               >
-                <Share2 className="w-4 h-4" /> Bật chia sẻ E2EE
+                <Share2 className="w-4 h-4 shrink-0" /> Bật chia sẻ E2EE
               </button>
             </div>
           ) : (
-            <div className="flex items-center gap-2 bg-gray-100 rounded-lg p-1 border border-gray-200">
+            <div className="flex items-center gap-1.5 bg-gray-100 rounded-lg p-1 border border-gray-200 shrink-0">
               <button
                 onClick={handleCopyRoomId}
-                className="text-xs text-gray-600 font-mono px-2 py-1 hover:bg-white rounded transition-colors flex items-center gap-1"
+                className="text-xs text-gray-600 font-mono px-2 py-1 hover:bg-white rounded transition-colors flex items-center gap-1 whitespace-nowrap"
                 title="Bấm để copy mã phòng"
               >
                 <span>Mã: <strong>{roomId}</strong></span>
@@ -1530,17 +2315,17 @@ function Workspace({
               </button>
               <button
                 onClick={handleCopyLink}
-                className="px-2.5 py-1 bg-white hover:bg-gray-50 text-gray-700 rounded-md font-medium text-xs shadow-xs transition-all border border-gray-200 flex items-center gap-1"
+                className="px-2.5 py-1 bg-white hover:bg-gray-50 text-gray-700 rounded-md font-medium text-xs shadow-xs transition-all border border-gray-200 flex items-center gap-1 whitespace-nowrap"
               >
-                {isCopied ? <Check className="w-3.5 h-3.5 text-green-600" /> : <Copy className="w-3.5 h-3.5" />}
+                {isCopied ? <Check className="w-3.5 h-3.5 text-green-600 shrink-0" /> : <Copy className="w-3.5 h-3.5 shrink-0" />}
                 <span className="hidden sm:inline">{isCopied ? 'Đã chép link' : 'Copy link'}</span>
               </button>
               <button
                 onClick={handleDisconnectRoom}
-                className="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-600 rounded-md font-medium text-xs transition-colors flex items-center gap-1 border border-red-200"
+                className="px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-600 rounded-md font-medium text-xs transition-colors flex items-center gap-1 border border-red-200 whitespace-nowrap"
                 title={isCreator ? 'Hủy phòng đối với tất cả thành viên' : 'Rời phòng về chế độ nháp'}
               >
-                <LogOut className="w-3.5 h-3.5" />
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
                 <span>{isCreator ? 'Huỷ chia sẻ' : 'Rời phòng'}</span>
               </button>
             </div>
@@ -1549,7 +2334,7 @@ function Workspace({
       </header>
 
       {/* Editor Main Content */}
-      <main className="flex-1 max-w-4xl w-full mx-auto p-6 flex flex-col relative">
+      <main className="flex-1 max-w-5xl w-full mx-auto p-4 sm:p-6 flex flex-col relative">
         {decryptError ? (
           <div className="absolute inset-0 bg-white/90 backdrop-blur-xs z-20 flex flex-col items-center justify-center rounded-2xl border border-red-100 p-6 text-center">
             <ShieldAlert className="w-16 h-16 text-red-500 mb-4" />
@@ -1575,7 +2360,17 @@ function Workspace({
         ) : (
           <div className="bg-white border border-gray-200 rounded-2xl shadow-xs flex-1 flex flex-col">
             {/* Thanh công cụ định dạng */}
-            <EditorToolbar editor={editor} onShowToast={onShowToast} />
+            <EditorToolbar
+              editor={editor}
+              onShowToast={onShowToast}
+              isReadOnly={effectiveReadOnly}
+              isEnforcedByOwner={isEnforcedByOwner}
+              onToggleReadOnly={toggleLocalReadOnly}
+              isCreator={isCreator}
+              isShared={viewState === 'SHARED'}
+              isLockedForViewers={isLockedForViewers}
+              onToggleLockForViewers={handleToggleLockForViewers}
+            />
 
             {/* Vùng gõ nội dung */}
             <div className="flex-1 overflow-y-auto">
@@ -1602,11 +2397,15 @@ export default function App() {
   const [doc, setDoc] = useState(() => new Y.Doc());
   const urlParams = new URLSearchParams(window.location.search);
   const initialRoomId = urlParams.get('room');
+  const initialReadOnly = urlParams.get('mode') === 'readonly' || urlParams.get('mode') === 'view';
 
   const [viewState, setViewState] = useState(initialRoomId ? 'LOCKED' : 'LOCAL');
   const [roomId, setRoomId] = useState(initialRoomId);
   const [aesKey, setAesKey] = useState(null);
-  const [isCreator, setIsCreator] = useState(false);
+  const [isCreator, setIsCreator] = useState(() => {
+    if (!initialRoomId) return true; // Nếu đang ở chế độ bản nháp cục bộ thì người dùng là người tạo
+    return sessionStorage.getItem('e2ee_creator_' + initialRoomId) === 'true';
+  });
 
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [isJoinModalOpen, setIsJoinModalOpen] = useState(false);
@@ -1623,6 +2422,7 @@ export default function App() {
     const newRoomId = crypto.randomUUID().split('-')[0];
     const key = await deriveAESKey(password, newRoomId);
 
+    sessionStorage.setItem('e2ee_creator_' + newRoomId, 'true');
     setRoomId(newRoomId);
     setAesKey(key);
     setIsCreator(true);
@@ -1635,6 +2435,7 @@ export default function App() {
 
   const handleJoinByCode = async (targetRoomId, password) => {
     const key = await deriveAESKey(password, targetRoomId);
+    const wasCreator = sessionStorage.getItem('e2ee_creator_' + targetRoomId) === 'true';
 
     setDoc((prevDoc) => {
       prevDoc.destroy();
@@ -1642,7 +2443,7 @@ export default function App() {
     });
     setRoomId(targetRoomId);
     setAesKey(key);
-    setIsCreator(false);
+    setIsCreator(wasCreator);
     setViewState('SHARED');
     setIsJoinModalOpen(false);
 
@@ -1652,12 +2453,13 @@ export default function App() {
 
   const handleUnlockJoin = async (password) => {
     const key = await deriveAESKey(password, roomId);
+    const wasCreator = sessionStorage.getItem('e2ee_creator_' + roomId) === 'true';
     setDoc((prevDoc) => {
       prevDoc.destroy();
       return new Y.Doc();
     });
     setAesKey(key);
-    setIsCreator(false);
+    setIsCreator(wasCreator);
     setViewState('SHARED');
   };
 
@@ -1671,7 +2473,7 @@ export default function App() {
     setViewState('LOCAL');
     setRoomId(null);
     setAesKey(null);
-    setIsCreator(false);
+    setIsCreator(true);
     window.history.pushState({}, '', window.location.pathname);
   }, []);
 
@@ -1706,6 +2508,7 @@ export default function App() {
         roomId={roomId}
         aesKey={aesKey}
         isCreator={isCreator}
+        initialReadOnly={initialReadOnly}
         onShareRequest={() => setIsShareModalOpen(true)}
         onJoinRequest={() => setIsJoinModalOpen(true)}
         onStopShare={handleStopShare}

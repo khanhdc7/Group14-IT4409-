@@ -12,18 +12,18 @@ Currenly (merged)
 ********************************************************************************************
 
 Chức năng:
-      - Thêm hình ảnh
-      - Tự động xoá dữ liệu trên màn hình người tham gia khi chủ phòng huỷ chia sẻ
-
+      + Read-only (merged từ nhánh bên kia)
+      + Thêm 5 phông chữ để lựa chọn
+      + Định dạng gạch đầu dòng tự động cách đầu dòng, điền số/ký tự theo lựa chọn
+      + Chỉnh sửa nhẹ UI
 
 Bug cần fix:
-      + Định dạng ý gạch đầu dòng chưa hoạt động
+      + Định dạng ý gạch đầu dòng chưa hoạt động (đã fix)
       +
 
 In progress:
       + Toggle dark/light mode
       + Checkbox
-      + Read-only
       + Comment
 
 ********************************************************************************************
@@ -42,6 +42,10 @@ Chức năng hiện tại:
       + Đồng bộ tiêu đề (title)
       + Cho phép xuất văn bản dưới 3 định dạng: .html, .txt, .md
       + Thêm các chức năng sau vào thanh công cụ: Undo, Redo, Strikethrough, Code Block, Underline
+      - Thêm hình ảnh
+      - Tự động xoá dữ liệu trên màn hình người tham gia khi chủ phòng huỷ chia sẻ
+
+
 
 Bug cần fix:
       - Nhập sai mk đang bug (đã fix)
