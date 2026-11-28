@@ -550,7 +550,7 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest, 
 
   // Cập nhật tiêu đề tab trình duyệt theo thời gian thực
   useEffect(() => {
-    document.title = `${title.trim() || 'Văn bản không tiêu đề'} - E2EE Docs`;
+    document.title = title.trim() || 'Văn bản không tiêu đề';
   }, [title]);
 
   const handleTitleChange = (e) => {
@@ -775,17 +775,37 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest, 
             <FileEdit className="w-5 h-5" />
           </div>
           <div>
-            <input
-              type="text"
-              value={title}
-              onChange={effectiveReadOnly ? undefined : handleTitleChange}
-              readOnly={effectiveReadOnly}
-              placeholder="Văn bản không tiêu đề"
-              className={`text-lg font-bold text-gray-900 leading-tight bg-transparent border-b border-transparent ${
-                effectiveReadOnly ? 'cursor-default' : 'hover:border-gray-300 focus:border-blue-500 focus:outline-none'
-              } transition-all px-1 py-0.5 rounded w-56 sm:w-80 truncate`}
-              title={effectiveReadOnly ? 'Văn bản đang ở chế độ chỉ đọc (khóa tiêu đề)' : 'Nhấp để sửa tiêu đề văn bản (tự động đồng bộ E2EE)'}
-            />
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={title}
+                onChange={effectiveReadOnly ? undefined : handleTitleChange}
+                readOnly={effectiveReadOnly}
+                placeholder="Văn bản không tiêu đề"
+                className={`text-lg font-bold text-gray-900 leading-tight bg-transparent border-b border-transparent ${
+                  effectiveReadOnly ? 'cursor-default' : 'hover:border-gray-300 focus:border-blue-500 focus:outline-none'
+                } transition-all px-1 py-0.5 rounded w-48 sm:w-72 truncate`}
+                title={effectiveReadOnly ? 'Văn bản đang ở chế độ chỉ đọc (khóa tiêu đề)' : 'Nhấp để sửa tiêu đề văn bản (tự động đồng bộ E2EE)'}
+              />
+              {/* Nút Tạo mới văn bản nhanh đặt ngay bên cạnh tiêu đề */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (viewState === 'SHARED') {
+                    if (window.confirm('Tạo văn bản mới sẽ rời khỏi phòng hiện tại. Bạn có muốn tiếp tục?')) {
+                      window.location.href = window.location.pathname;
+                    }
+                  } else {
+                    window.location.reload();
+                  }
+                }}
+                className="px-2 py-1 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg font-medium text-xs border border-gray-200 shadow-xs transition-all flex items-center gap-1 flex-shrink-0"
+                title="Tạo văn bản mới"
+              >
+                <Plus className="w-3.5 h-3.5 text-gray-600" />
+                <span className="hidden sm:inline">Tạo mới</span>
+              </button>
+            </div>
             <div className="flex items-center gap-2 text-xs font-medium mt-0.5 px-1">
               {viewState === 'LOCAL' ? (
                 <span className="text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full flex items-center gap-1.5 font-medium">
@@ -834,24 +854,6 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest, 
             </span>
           )}
 
-          {/* Nút Tạo văn bản mới */}
-          <button
-            type="button"
-            onClick={() => {
-              if (viewState === 'SHARED') {
-                if (window.confirm('Tạo văn bản mới sẽ rời khỏi phòng hiện tại. Bạn có muốn tiếp tục?')) {
-                  window.location.href = window.location.pathname;
-                }
-              } else {
-                window.location.reload();
-              }
-            }}
-            className="px-2.5 py-1.5 bg-white hover:bg-gray-50 text-gray-700 rounded-lg font-medium text-xs border border-gray-200 shadow-xs transition-all flex items-center gap-1.5"
-            title="Tạo văn bản mới"
-          >
-            <Plus className="w-3.5 h-3.5 text-gray-600" />
-            <span className="hidden sm:inline">Tạo mới</span>
-          </button>
           {/* Danh sách người dùng online & Đổi tên */}
           {viewState === 'SHARED' && (
             <div className="flex items-center gap-2 pr-2 border-r border-gray-200">
