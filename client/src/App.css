@@ -283,3 +283,19 @@
   user-select: text;
   outline: none !important;
 }
+
+/* ==========================================
+ * Highlight Tìm kiếm & Thay thế (Search & Replace)
+ * ========================================== */
+.search-match {
+  background-color: #fef08a;
+  color: #111827;
+  border-radius: 2px;
+}
+
+.search-match-active {
+  background-color: #f59e0b;
+  color: #ffffff;
+  border-radius: 2px;
+  outline: 2px solid #d97706;
+}

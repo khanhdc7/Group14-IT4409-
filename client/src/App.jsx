@@ -3,6 +3,8 @@ import * as Y from 'yjs';
 import { WebsocketProvider } from 'y-websocket';
 import { useEditor, EditorContent } from '@tiptap/react';
 import { Extension, Node, Mark, mergeAttributes } from '@tiptap/core';
+import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import StarterKit from '@tiptap/starter-kit';
 import Collaboration from '@tiptap/extension-collaboration';
 import CollaborationCursor from '@tiptap/extension-collaboration-cursor';
@@ -20,6 +22,7 @@ import {
   Users,
   Download,
   ChevronDown,
+  ChevronUp,
   Bold,
   Italic,
   Underline as UnderlineIcon,
@@ -47,7 +50,8 @@ import {
   Eye,
   EyeOff,
   Plus,
-  Edit3
+  Edit3,
+  Search
 } from 'lucide-react';
 import './index.css';
 import './App.css';
@@ -588,6 +592,217 @@ const SmartBullet = Extension.create({
   },
 });
 
+// ==========================================
+// BỘ CHUẨN HÓA DẤU THANH TIẾNG VIỆT & TÌM KIẾM (Search & Replace)
+// ==========================================
+// Bảng 12 nguyên âm tiếng Việt (thường & hoa) với 6 thanh điệu: [ngang, sắc, huyền, hỏi, ngã, nặng]
+// Mỗi hàng giữ nguyên bản chất nguyên âm (a/ă/â, e/ê, o/ô/ơ, u/ư...), mỗi cột giữ nguyên thanh điệu (sắc != huyền...)
+const VN_VOWEL_TABLE = [
+  ['a', 'á', 'à', 'ả', 'ã', 'ạ'],
+  ['ă', 'ắ', 'ằ', 'ẳ', 'ẵ', 'ặ'],
+  ['â', 'ấ', 'ầ', 'ẩ', 'ẫ', 'ậ'],
+  ['e', 'é', 'è', 'ẻ', 'ẽ', 'ẹ'],
+  ['ê', 'ế', 'ề', 'ể', 'ễ', 'ệ'],
+  ['i', 'í', 'ì', 'ỉ', 'ĩ', 'ị'],
+  ['o', 'ó', 'ò', 'ỏ', 'õ', 'ọ'],
+  ['ô', 'ố', 'ồ', 'ổ', 'ỗ', 'ộ'],
+  ['ơ', 'ớ', 'ờ', 'ở', 'ỡ', 'ợ'],
+  ['u', 'ú', 'ù', 'ủ', 'ũ', 'ụ'],
+  ['ư', 'ứ', 'ừ', 'ử', 'ữ', 'ự'],
+  ['y', 'ý', 'ỳ', 'ỷ', 'ỹ', 'ỵ'],
+  ['A', 'Á', 'À', 'Ả', 'Ã', 'Ạ'],
+  ['Ă', 'Ắ', 'Ằ', 'Ẳ', 'Ẵ', 'Ặ'],
+  ['Â', 'Ấ', 'Ầ', 'Ẩ', 'Ẫ', 'Ậ'],
+  ['E', 'É', 'È', 'Ẻ', 'Ẽ', 'Ẹ'],
+  ['Ê', 'Ế', 'Ề', 'Ể', 'Ễ', 'Ệ'],
+  ['I', 'Í', 'Ì', 'Ỉ', 'Ĩ', 'Ị'],
+  ['O', 'Ó', 'Ò', 'Ỏ', 'Õ', 'Ọ'],
+  ['Ô', 'Ố', 'Ồ', 'Ổ', 'Ỗ', 'Ộ'],
+  ['Ơ', 'Ớ', 'Ờ', 'Ở', 'Ỡ', 'Ợ'],
+  ['U', 'Ú', 'Ù', 'Ủ', 'Ũ', 'Ụ'],
+  ['Ư', 'Ứ', 'Ừ', 'Ử', 'Ữ', 'Ự'],
+  ['Y', 'Ý', 'Ỳ', 'Ỷ', 'Ỹ', 'Ỵ'],
+];
+
+const VN_CHAR_TO_INFO = new Map();
+VN_VOWEL_TABLE.forEach((row, rowIdx) => {
+  row.forEach((ch, toneIdx) => {
+    VN_CHAR_TO_INFO.set(ch, { rowIdx, toneIdx });
+  });
+});
+
+// Chuẩn hóa vị trí dấu thanh trên cụm nguyên âm liền nhau (VD: "Hoá" và "Hóa" cùng về "Hóa", nhưng "Hòa"/"Hoà" về "Hòa")
+function canonicalizeVietnameseVowelClusters(chars) {
+  const result = [...chars];
+  let i = 0;
+  while (i < result.length) {
+    if (!VN_CHAR_TO_INFO.has(result[i])) {
+      i++;
+      continue;
+    }
+    let j = i;
+    const tonePositions = [];
+    while (j < result.length && VN_CHAR_TO_INFO.has(result[j])) {
+      const info = VN_CHAR_TO_INFO.get(result[j]);
+      if (info.toneIdx > 0) {
+        tonePositions.push({ index: j, toneIdx: info.toneIdx });
+      }
+      j++;
+    }
+    const clusterLen = j - i;
+    // Nếu cụm từ 2 nguyên âm trở lên và mang đúng 1 dấu thanh -> chuyển dấu thanh về nguyên âm đầu cụm
+    if (clusterLen >= 2 && tonePositions.length === 1) {
+      const clusterTone = tonePositions[0].toneIdx;
+      for (let k = i; k < j; k++) {
+        const info = VN_CHAR_TO_INFO.get(result[k]);
+        result[k] = VN_VOWEL_TABLE[info.rowIdx][k === i ? clusterTone : 0];
+      }
+    }
+    i = j;
+  }
+  return result;
+}
+
+// Chuẩn hóa chuỗi truy vấn tìm kiếm (hỗ trợ cả Unicode tổ hợp NFD và dựng sẵn NFC)
+function normalizeVietnameseQuery(query, caseSensitive = false) {
+  if (!query) return '';
+  const nfc = query.normalize('NFC');
+  const prepared = caseSensitive ? nfc : nfc.toLowerCase();
+  const chars = Array.from(prepared);
+  return canonicalizeVietnameseVowelClusters(chars).join('');
+}
+
+// Tìm tất cả vị trí khớp trong tài liệu ProseMirror kèm ánh xạ vị trí chính xác { from, to }
+function findVietnameseMatches(pmDoc, searchQuery, caseSensitive = false) {
+  const normQuery = normalizeVietnameseQuery(searchQuery, caseSensitive);
+  if (!normQuery) return [];
+
+  const matches = [];
+  const COMBINING_MARK_REGEX = /[\u0300-\u036f]/;
+
+  pmDoc.descendants((node, blockPos) => {
+    if (!node.isTextblock) return true;
+
+    const rawChars = [];
+    const rawDocPos = [];
+
+    node.forEach((child, offset) => {
+      if (child.isText && child.text) {
+        const basePos = blockPos + 1 + offset;
+        for (let i = 0; i < child.text.length; i++) {
+          rawChars.push(child.text[i]);
+          rawDocPos.push(basePos + i);
+        }
+      } else {
+        rawChars.push('\uFFFC');
+        rawDocPos.push(blockPos + 1 + offset);
+      }
+    });
+
+    if (rawChars.length === 0) return false;
+
+    // Bước 1: Gom ký tự gốc + dấu tổ hợp NFD (nếu có) thành ký tự dựng sẵn NFC và lưu span vị trí trong doc
+    const nfcChars = [];
+    const charSpans = [];
+    let idx = 0;
+    while (idx < rawChars.length) {
+      let endIdx = idx + 1;
+      while (endIdx < rawChars.length && COMBINING_MARK_REGEX.test(rawChars[endIdx])) {
+        endIdx++;
+      }
+      const chunk = rawChars.slice(idx, endIdx).join('').normalize('NFC');
+      const formattedChunk = caseSensitive ? chunk : chunk.toLowerCase();
+      const span = {
+        from: rawDocPos[idx],
+        to: rawDocPos[endIdx - 1] + 1,
+      };
+      for (const ch of formattedChunk) {
+        nfcChars.push(ch);
+        charSpans.push(span);
+      }
+      idx = endIdx;
+    }
+
+    // Bước 2: Chuẩn hóa vị trí dấu thanh trên các cụm nguyên âm (giữ nguyên độ dài 1-1 với charSpans)
+    const canonicalText = canonicalizeVietnameseVowelClusters(nfcChars).join('');
+
+    // Bước 3: Tìm tất cả vị trí khớp của normQuery trong canonicalText
+    let searchStart = 0;
+    while (searchStart <= canonicalText.length - normQuery.length) {
+      const foundIdx = canonicalText.indexOf(normQuery, searchStart);
+      if (foundIdx === -1) break;
+      const endCharIdx = foundIdx + normQuery.length - 1;
+      matches.push({
+        from: charSpans[foundIdx].from,
+        to: charSpans[endCharIdx].to,
+      });
+      searchStart = foundIdx + normQuery.length;
+    }
+
+    return false;
+  });
+
+  return matches;
+}
+
+const searchHighlightPluginKey = new PluginKey('searchHighlight');
+
+const SearchHighlight = Extension.create({
+  name: 'searchHighlight',
+
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        key: searchHighlightPluginKey,
+        state: {
+          init() {
+            return { matches: [], activeIndex: -1 };
+          },
+          apply(tr, prev) {
+            const meta = tr.getMeta(searchHighlightPluginKey);
+            if (meta) {
+              return meta;
+            }
+            if (tr.docChanged && prev.matches.length > 0) {
+              const mappedMatches = prev.matches
+                .map((m) => ({
+                  from: tr.mapping.map(m.from),
+                  to: tr.mapping.map(m.to),
+                }))
+                .filter((m) => m.to > m.from);
+              return {
+                matches: mappedMatches,
+                activeIndex:
+                  prev.activeIndex >= mappedMatches.length
+                    ? Math.max(0, mappedMatches.length - 1)
+                    : prev.activeIndex,
+              };
+            }
+            return prev;
+          },
+        },
+        props: {
+          decorations(state) {
+            const pluginState = searchHighlightPluginKey.getState(state);
+            if (!pluginState || !pluginState.matches || pluginState.matches.length === 0) {
+              return DecorationSet.empty;
+            }
+            const decos = pluginState.matches.map((m, idx) =>
+              Decoration.inline(m.from, m.to, {
+                class:
+                  idx === pluginState.activeIndex
+                    ? 'search-match-active'
+                    : 'search-match',
+              })
+            );
+            return DecorationSet.create(state.doc, decos);
+          },
+        },
+      }),
+    ];
+  },
+});
+
 // Hàm đọc và tối ưu dung lượng ảnh để đồng bộ E2EE mượt mà
 function processImageFile(file) {
   return new Promise((resolve, reject) => {
@@ -744,6 +959,8 @@ function EditorToolbar({
   isShared,
   isLockedForViewers,
   onToggleLockForViewers,
+  isSearchOpen,
+  onToggleSearch,
 }) {
   const [isColorOpen, setIsColorOpen] = useState(false);
   const [isImageOpen, setIsImageOpen] = useState(false);
@@ -763,9 +980,24 @@ function EditorToolbar({
           <span className="font-semibold text-amber-900">Chế độ chỉ đọc</span>
           <span className="text-amber-700 hidden sm:inline">— Chủ sở hữu đã khóa chỉnh sửa đối với người xem.</span>
         </div>
-        <span className="text-[11px] font-semibold bg-amber-200/80 text-amber-800 px-2.5 py-1 rounded-md flex items-center gap-1 shadow-xs">
-          <Lock className="w-3 h-3 text-amber-700" /> Chỉ xem (View-only)
-        </span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onToggleSearch}
+            className={`px-2.5 py-1 rounded-md border font-medium flex items-center gap-1 transition-all ${
+              isSearchOpen
+                ? 'bg-blue-600 text-white border-blue-600'
+                : 'bg-white hover:bg-amber-100/60 text-amber-900 border-amber-300'
+            }`}
+            title="Tìm kiếm trong văn bản (Ctrl+F)"
+          >
+            <Search className="w-3.5 h-3.5" />
+            <span>Tìm kiếm</span>
+          </button>
+          <span className="text-[11px] font-semibold bg-amber-200/80 text-amber-800 px-2.5 py-1 rounded-md flex items-center gap-1 shadow-xs">
+            <Lock className="w-3 h-3 text-amber-700" /> Chỉ xem (View-only)
+          </span>
+        </div>
       </div>
     );
   }
@@ -779,15 +1011,30 @@ function EditorToolbar({
           <span className="font-semibold text-amber-900">Chế độ chỉ đọc</span>
           <span className="text-amber-700 hidden sm:inline">— Bàn phím đã khóa để tránh vô tình chỉnh sửa.</span>
         </div>
-        <button
-          type="button"
-          onClick={onToggleReadOnly}
-          className="px-3 py-1.5 bg-white hover:bg-amber-100/60 text-amber-900 border border-amber-300 rounded-lg font-medium shadow-xs transition-all flex items-center gap-1.5"
-          title="Bật lại chế độ chỉnh sửa"
-        >
-          <Edit3 className="w-3.5 h-3.5 text-amber-700" />
-          <span>Bật chỉnh sửa</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onToggleSearch}
+            className={`px-2.5 py-1.5 rounded-lg border font-medium flex items-center gap-1.5 transition-all ${
+              isSearchOpen
+                ? 'bg-blue-600 text-white border-blue-600'
+                : 'bg-white hover:bg-amber-100/60 text-amber-900 border-amber-300'
+            }`}
+            title="Tìm kiếm trong văn bản (Ctrl+F)"
+          >
+            <Search className="w-3.5 h-3.5" />
+            <span>Tìm kiếm</span>
+          </button>
+          <button
+            type="button"
+            onClick={onToggleReadOnly}
+            className="px-3 py-1.5 bg-white hover:bg-amber-100/60 text-amber-900 border border-amber-300 rounded-lg font-medium shadow-xs transition-all flex items-center gap-1.5"
+            title="Bật lại chế độ chỉnh sửa"
+          >
+            <Edit3 className="w-3.5 h-3.5 text-amber-700" />
+            <span>Bật chỉnh sửa</span>
+          </button>
+        </div>
       </div>
     );
   }
@@ -1294,8 +1541,22 @@ function EditorToolbar({
         </div>
       )}
 
-      {/* Các nút điều khiển quyền & Chỉ đọc ở góc phải */}
+      {/* Các nút điều khiển Tìm kiếm, quyền & Chỉ đọc ở góc phải */}
       <div className="ml-auto flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={onToggleSearch}
+          className={`px-2.5 py-1 text-xs font-medium border rounded-lg shadow-xs transition-all flex items-center gap-1.5 ${
+            isSearchOpen
+              ? 'bg-blue-600 text-white border-blue-600'
+              : 'text-gray-600 bg-white hover:bg-gray-100 hover:text-gray-900 border-gray-200'
+          }`}
+          title="Tìm kiếm & Thay thế chuẩn hóa dấu tiếng Việt (Ctrl+F)"
+        >
+          <Search className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">Tìm & Thay thế</span>
+        </button>
+
         {/* Nút phân quyền dành riêng cho Chủ phòng khi ở chế độ SHARED */}
         {isShared && isCreator && (
           <button
@@ -1338,6 +1599,282 @@ function EditorToolbar({
           <span className="hidden sm:inline">Chỉ đọc</span>
         </button>
       </div>
+    </div>
+  );
+}
+
+// Thanh Tìm kiếm & Thay thế (Hỗ trợ chuẩn hóa vị trí dấu thanh tiếng Việt: Hóa <-> Hoá, Thủy <-> Thuỷ...)
+function SearchReplaceBar({ editor, isOpen, onClose, isReadOnly, onShowToast }) {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [replaceText, setReplaceText] = useState('');
+  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [matches, setMatches] = useState([]);
+  const [activeIndex, setActiveIndex] = useState(-1);
+  const searchInputRef = useRef(null);
+
+  // Tự động focus vào ô tìm kiếm khi mở thanh tìm kiếm
+  useEffect(() => {
+    if (isOpen) {
+      setTimeout(() => searchInputRef.current?.focus(), 30);
+    } else if (editor && !editor.isDestroyed && editor.view) {
+      editor.view.dispatch(
+        editor.state.tr.setMeta(searchHighlightPluginKey, {
+          matches: [],
+          activeIndex: -1,
+        })
+      );
+    }
+  }, [isOpen, editor]);
+
+  // Tính toán danh sách kết quả khớp và cập nhật highlight trong trình soạn thảo
+  const recomputeMatches = useCallback(
+    (preferredIndex = null) => {
+      if (!editor || editor.isDestroyed || !editor.view) return;
+      if (!isOpen || !searchQuery) {
+        setMatches([]);
+        setActiveIndex(-1);
+        editor.view.dispatch(
+          editor.state.tr.setMeta(searchHighlightPluginKey, {
+            matches: [],
+            activeIndex: -1,
+          })
+        );
+        return;
+      }
+
+      const found = findVietnameseMatches(editor.state.doc, searchQuery, caseSensitive);
+      setMatches(found);
+
+      let nextActive = -1;
+      if (found.length > 0) {
+        if (preferredIndex !== null && preferredIndex >= 0 && preferredIndex < found.length) {
+          nextActive = preferredIndex;
+        } else {
+          nextActive = activeIndex >= 0 && activeIndex < found.length ? activeIndex : 0;
+        }
+      }
+      setActiveIndex(nextActive);
+
+      editor.view.dispatch(
+        editor.state.tr.setMeta(searchHighlightPluginKey, {
+          matches: found,
+          activeIndex: nextActive,
+        })
+      );
+    },
+    [editor, isOpen, searchQuery, caseSensitive, activeIndex]
+  );
+
+  // Cập nhật tìm kiếm khi từ khóa hoặc tùy chọn phân biệt hoa/thường thay đổi
+  useEffect(() => {
+    if (!isOpen) return;
+    recomputeMatches(0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchQuery, caseSensitive, isOpen]);
+
+  // Lắng nghe thay đổi nội dung tài liệu để cập nhật vị trí tìm kiếm theo thời gian thực
+  useEffect(() => {
+    if (!editor || !isOpen) return;
+    const handleDocUpdate = ({ transaction }) => {
+      if (transaction.docChanged) {
+        recomputeMatches();
+      }
+    };
+    editor.on('transaction', handleDocUpdate);
+    return () => {
+      editor.off('transaction', handleDocUpdate);
+    };
+  }, [editor, isOpen, recomputeMatches]);
+
+  // Cuộn tới vị trí kết quả được chọn
+  const navigateToMatch = (targetIndex) => {
+    if (!editor || matches.length === 0) return;
+    const wrappedIndex = ((targetIndex % matches.length) + matches.length) % matches.length;
+    setActiveIndex(wrappedIndex);
+
+    const targetMatch = matches[wrappedIndex];
+    editor.view.dispatch(
+      editor.state.tr.setMeta(searchHighlightPluginKey, {
+        matches,
+        activeIndex: wrappedIndex,
+      })
+    );
+
+    try {
+      const domPos = editor.view.coordsAtPos(targetMatch.from);
+      if (domPos) {
+        const activeEl = document.querySelector('.search-match-active');
+        activeEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    } catch {
+      // Bỏ qua nếu vị trí nằm ngoài vùng hiển thị
+    }
+  };
+
+  // Thay thế kết quả hiện tại
+  const handleReplaceCurrent = () => {
+    if (!editor || isReadOnly || matches.length === 0 || activeIndex < 0) return;
+    const currentMatch = matches[activeIndex];
+    if (!currentMatch) return;
+
+    const { state, view } = editor;
+    const existingNode = state.doc.nodeAt(currentMatch.from);
+    const marks = existingNode
+      ? existingNode.marks
+      : state.doc.resolve(currentMatch.from).marks();
+
+    const tr = state.tr;
+    if (replaceText) {
+      tr.replaceWith(
+        currentMatch.from,
+        currentMatch.to,
+        state.schema.text(replaceText, marks)
+      );
+    } else {
+      tr.delete(currentMatch.from, currentMatch.to);
+    }
+    view.dispatch(tr.scrollIntoView());
+  };
+
+  // Thay thế toàn bộ kết quả
+  const handleReplaceAll = () => {
+    if (!editor || isReadOnly || matches.length === 0) return;
+    const { state, view } = editor;
+    const tr = state.tr;
+    const count = matches.length;
+
+    // Duyệt ngược từ cuối lên đầu để không làm lệch chỉ số vị trí các kết quả phía trước
+    for (let i = matches.length - 1; i >= 0; i--) {
+      const m = matches[i];
+      const existingNode = state.doc.nodeAt(m.from);
+      const marks = existingNode ? existingNode.marks : state.doc.resolve(m.from).marks();
+      if (replaceText) {
+        tr.replaceWith(m.from, m.to, state.schema.text(replaceText, marks));
+      } else {
+        tr.delete(m.from, m.to);
+      }
+    }
+
+    view.dispatch(tr);
+    if (onShowToast) {
+      onShowToast(`Đã thay thế tất cả ${count} vị trí khớp!`, 'info');
+    }
+  };
+
+  if (!isOpen) return null;
+
+  return (
+    <div className="px-4 py-2.5 bg-blue-50/60 border-b border-blue-200/80 flex flex-wrap items-center gap-2.5 text-xs animate-in fade-in duration-150">
+      {/* Cụm Tìm kiếm */}
+      <div className="flex items-center gap-1.5 flex-1 min-w-[260px]">
+        <div className="relative flex-1 flex items-center">
+          <Search className="w-3.5 h-3.5 text-gray-400 absolute left-2.5 pointer-events-none" />
+          <input
+            ref={searchInputRef}
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                if (e.shiftKey) navigateToMatch(activeIndex - 1);
+                else navigateToMatch(activeIndex + 1);
+              } else if (e.key === 'Escape') {
+                onClose();
+              }
+            }}
+            placeholder="Tìm kiếm (VD: Hóa / Hoá đều khớp)..."
+            className="w-full pl-8 pr-20 py-1.5 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-hidden text-xs text-gray-800"
+          />
+          <span className="absolute right-2 text-[11px] font-mono text-gray-500 select-none">
+            {searchQuery
+              ? matches.length > 0
+                ? `${activeIndex + 1}/${matches.length}`
+                : '0/0'
+              : ''}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setCaseSensitive(!caseSensitive)}
+          className={`px-2 py-1.5 rounded-lg border font-mono font-bold text-xs transition-all shrink-0 ${
+            caseSensitive
+              ? 'bg-blue-600 text-white border-blue-600 shadow-2xs'
+              : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-100'
+          }`}
+          title="Phân biệt chữ HOA / chữ thường"
+        >
+          Aa
+        </button>
+
+        <button
+          type="button"
+          onClick={() => navigateToMatch(activeIndex - 1)}
+          disabled={matches.length === 0}
+          className="p-1.5 bg-white hover:bg-gray-100 text-gray-700 border border-gray-300 rounded-lg disabled:opacity-40 transition-colors shrink-0"
+          title="Kết quả trước (Shift+Enter)"
+        >
+          <ChevronUp className="w-3.5 h-3.5" />
+        </button>
+        <button
+          type="button"
+          onClick={() => navigateToMatch(activeIndex + 1)}
+          disabled={matches.length === 0}
+          className="p-1.5 bg-white hover:bg-gray-100 text-gray-700 border border-gray-300 rounded-lg disabled:opacity-40 transition-colors shrink-0"
+          title="Kết quả tiếp theo (Enter)"
+        >
+          <ChevronDown className="w-3.5 h-3.5" />
+        </button>
+      </div>
+
+      {/* Cụm Thay thế (Ẩn khi ở chế độ Chỉ đọc) */}
+      {!isReadOnly && (
+        <div className="flex items-center gap-1.5 flex-1 min-w-[260px]">
+          <input
+            type="text"
+            value={replaceText}
+            onChange={(e) => setReplaceText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                handleReplaceCurrent();
+              } else if (e.key === 'Escape') {
+                onClose();
+              }
+            }}
+            placeholder="Thay thế bằng..."
+            className="flex-1 px-3 py-1.5 bg-white border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-hidden text-xs text-gray-800"
+          />
+          <button
+            type="button"
+            onClick={handleReplaceCurrent}
+            disabled={matches.length === 0}
+            className="px-2.5 py-1.5 bg-white hover:bg-blue-50 text-blue-700 border border-blue-300 rounded-lg font-medium disabled:opacity-40 transition-colors whitespace-nowrap shrink-0"
+            title="Thay thế vị trí đang chọn"
+          >
+            Thay thế
+          </button>
+          <button
+            type="button"
+            onClick={handleReplaceAll}
+            disabled={matches.length === 0}
+            className="px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 shadow-2xs"
+            title="Thay thế tất cả các vị trí tìm thấy"
+          >
+            Thay tất cả
+          </button>
+        </div>
+      )}
+
+      <button
+        type="button"
+        onClick={onClose}
+        className="p-1.5 text-gray-500 hover:text-gray-800 hover:bg-white rounded-lg transition-colors ml-auto shrink-0"
+        title="Đóng thanh tìm kiếm (Esc)"
+      >
+        <X className="w-4 h-4" />
+      </button>
     </div>
   );
 }
@@ -1632,8 +2169,21 @@ function Workspace({
   const [title, setTitle] = useState('Văn bản không tiêu đề');
   const [onlineUsers, setOnlineUsers] = useState([]);
   const [isExportOpen, setIsExportOpen] = useState(false);
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isLocalReadOnly, setIsLocalReadOnly] = useState(() => initialReadOnly);
   const [isLockedForViewers, setIsLockedForViewers] = useState(false);
+
+  // Phím tắt Ctrl+F / Cmd+F mở thanh Tìm kiếm & Thay thế
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setIsSearchOpen(true);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
 
   // Sinh ngẫu nhiên tên và màu con trỏ người dùng
   const [currentUser, setCurrentUser] = useState(() => {
@@ -1689,6 +2239,7 @@ function Workspace({
     FontFamily,
     CustomImage,
     SmartBullet,
+    SearchHighlight,
     Collaboration.configure({ document: doc }),
     ...(activeProvider
       ? [
@@ -1835,7 +2386,7 @@ function Workspace({
 
   // Cập nhật tiêu đề tab trình duyệt theo thời gian thực
   useEffect(() => {
-    document.title = `${title.trim() || 'Văn bản không tiêu đề'} - E2EE Docs`;
+    document.title = title.trim() || 'Văn bản không tiêu đề';
   }, [title]);
 
   const handleTitleChange = (e) => {
@@ -2116,17 +2667,37 @@ function Workspace({
             <FileEdit className="w-5 h-5" />
           </div>
           <div className="min-w-0">
-            <input
-              type="text"
-              value={title}
-              onChange={effectiveReadOnly ? undefined : handleTitleChange}
-              readOnly={effectiveReadOnly}
-              placeholder="Văn bản không tiêu đề"
-              className={`text-lg font-bold text-gray-900 leading-tight bg-transparent border-b border-transparent ${
-                effectiveReadOnly ? 'cursor-default' : 'hover:border-gray-300 focus:border-blue-500 focus:outline-hidden'
-              } transition-all px-1 py-0.5 rounded w-48 sm:w-64 lg:w-72 truncate`}
-              title={effectiveReadOnly ? 'Văn bản đang ở chế độ chỉ đọc (khóa tiêu đề)' : 'Nhấp để sửa tiêu đề văn bản (tự động đồng bộ E2EE)'}
-            />
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={title}
+                onChange={effectiveReadOnly ? undefined : handleTitleChange}
+                readOnly={effectiveReadOnly}
+                placeholder="Văn bản không tiêu đề"
+                className={`text-lg font-bold text-gray-900 leading-tight bg-transparent border-b border-transparent ${
+                  effectiveReadOnly ? 'cursor-default' : 'hover:border-gray-300 focus:border-blue-500 focus:outline-hidden'
+                } transition-all px-1 py-0.5 rounded w-48 sm:w-72 truncate`}
+                title={effectiveReadOnly ? 'Văn bản đang ở chế độ chỉ đọc (khóa tiêu đề)' : 'Nhấp để sửa tiêu đề văn bản (tự động đồng bộ E2EE)'}
+              />
+              {/* Nút Tạo mới văn bản nhanh đặt ngay bên cạnh tiêu đề */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (viewState === 'SHARED') {
+                    if (window.confirm('Tạo văn bản mới sẽ rời khỏi phòng hiện tại. Bạn có muốn tiếp tục?')) {
+                      window.location.href = window.location.pathname;
+                    }
+                  } else {
+                    window.location.reload();
+                  }
+                }}
+                className="px-2 py-1 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg font-medium text-xs border border-gray-200 shadow-xs transition-all flex items-center gap-1 shrink-0 whitespace-nowrap"
+                title="Tạo văn bản mới"
+              >
+                <Plus className="w-3.5 h-3.5 text-gray-600 shrink-0" />
+                <span className="hidden sm:inline">Tạo mới</span>
+              </button>
+            </div>
             <div className="flex flex-wrap items-center gap-1.5 text-xs font-medium mt-0.5 px-1">
               {viewState === 'LOCAL' ? (
                 <span className="text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full flex items-center gap-1.5 font-medium whitespace-nowrap">
@@ -2174,25 +2745,6 @@ function Workspace({
               Chủ phòng
             </span>
           )}
-
-          {/* Nút Tạo văn bản mới */}
-          <button
-            type="button"
-            onClick={() => {
-              if (viewState === 'SHARED') {
-                if (window.confirm('Tạo văn bản mới sẽ rời khỏi phòng hiện tại. Bạn có muốn tiếp tục?')) {
-                  window.location.href = window.location.pathname;
-                }
-              } else {
-                window.location.reload();
-              }
-            }}
-            className="px-2.5 py-1.5 bg-white hover:bg-gray-50 text-gray-700 rounded-lg font-medium text-xs border border-gray-200 shadow-xs transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0"
-            title="Tạo văn bản mới"
-          >
-            <Plus className="w-3.5 h-3.5 text-gray-600 shrink-0" />
-            <span className="hidden sm:inline">Tạo mới</span>
-          </button>
 
           {/* Trạng thái người dùng online */}
           {viewState === 'SHARED' && (
@@ -2370,6 +2922,17 @@ function Workspace({
               isShared={viewState === 'SHARED'}
               isLockedForViewers={isLockedForViewers}
               onToggleLockForViewers={handleToggleLockForViewers}
+              isSearchOpen={isSearchOpen}
+              onToggleSearch={() => setIsSearchOpen((prev) => !prev)}
+            />
+
+            {/* Thanh Tìm kiếm & Thay thế chuẩn hóa dấu tiếng Việt */}
+            <SearchReplaceBar
+              editor={editor}
+              isOpen={isSearchOpen}
+              onClose={() => setIsSearchOpen(false)}
+              isReadOnly={effectiveReadOnly}
+              onShowToast={onShowToast}
             />
 
             {/* Vùng gõ nội dung */}
