@@ -51,7 +51,9 @@ import {
   EyeOff,
   Plus,
   Edit3,
-  Search
+  Search,
+  FolderOpen,
+  Clock
 } from 'lucide-react';
 import './index.css';
 import './App.css';
@@ -851,7 +853,10 @@ function processImageFile(file) {
 // ==========================================
 // 1. LÕI MẬT MÃ: E2EE (Zero-Knowledge AES-GCM)
 // ==========================================
-async function deriveAESKey(password, roomId) {
+const CREATOR_FLAG_PREFIX = 'e2ee_creator_';
+const CREATOR_KEY_PREFIX = 'e2ee_creator_key_';
+
+async function deriveAESKey(password, roomId, extractable = false) {
   const enc = new TextEncoder();
   const keyMaterial = await crypto.subtle.importKey(
     'raw',
@@ -865,9 +870,240 @@ async function deriveAESKey(password, roomId) {
     { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' },
     keyMaterial,
     { name: 'AES-GCM', length: 256 },
+    extractable,
+    ['encrypt', 'decrypt']
+  );
+}
+
+async function saveCreatorKeyToSession(roomId, aesKey) {
+  if (!roomId || !aesKey) return;
+  try {
+    const jwk = await crypto.subtle.exportKey('jwk', aesKey);
+    sessionStorage.setItem(CREATOR_KEY_PREFIX + roomId, JSON.stringify(jwk));
+  } catch (err) {
+    console.error('Không thể lưu khóa phiên chủ phòng:', err);
+  }
+}
+
+async function loadCreatorKeyFromSession(roomId) {
+  if (!roomId) return null;
+  const raw = sessionStorage.getItem(CREATOR_KEY_PREFIX + roomId);
+  if (!raw) return null;
+  const jwk = JSON.parse(raw);
+  return await crypto.subtle.importKey(
+    'jwk',
+    jwk,
+    { name: 'AES-GCM', length: 256 },
     false,
     ['encrypt', 'decrypt']
   );
+}
+
+function clearCreatorSession(roomId, removeCreatorFlag = true) {
+  if (!roomId) return;
+  sessionStorage.removeItem(CREATOR_KEY_PREFIX + roomId);
+  if (removeCreatorFlag) {
+    sessionStorage.removeItem(CREATOR_FLAG_PREFIX + roomId);
+  }
+}
+
+// ==========================================
+// 1B. LƯU TRỮ DANH SÁCH VĂN BẢN / BẢN NHÁP CỦA CHỦ PHÒNG (Host Documents)
+// ==========================================
+const HOST_DOCS_STORAGE_KEY = 'e2ee_host_docs_v1';
+const DRAFT_STATE_PREFIX = 'e2ee_draft_state_';
+const ACTIVE_LOCAL_DOC_KEY = 'e2ee_active_local_doc_id';
+
+function uint8ArrayToBase64(bytes) {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode.apply(null, chunk);
+  }
+  return btoa(binary);
+}
+
+function base64ToUint8Array(base64) {
+  const binary = atob(base64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function extractDocPreview(yDoc, maxLen = 110) {
+  if (!yDoc) return '';
+  try {
+    const fragment = yDoc.getXmlFragment('default');
+    const parts = [];
+    const walk = (node) => {
+      if (!node) return;
+      if (node instanceof Y.XmlText) {
+        const text = node.toString();
+        if (text) parts.push(text);
+      } else if (typeof node.toArray === 'function') {
+        const children = node.toArray();
+        for (const child of children) {
+          walk(child);
+        }
+        if (node instanceof Y.XmlElement && parts.length > 0) {
+          parts.push(' ');
+        }
+      }
+    };
+    walk(fragment);
+    const joined = parts.join('').replace(/\s+/g, ' ').trim();
+    if (joined.length <= maxLen) return joined;
+    return joined.slice(0, maxLen).trimEnd() + '…';
+  } catch {
+    return '';
+  }
+}
+
+function loadHostDocs() {
+  try {
+    const raw = localStorage.getItem(HOST_DOCS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveHostDocs(docs) {
+  try {
+    localStorage.setItem(HOST_DOCS_STORAGE_KEY, JSON.stringify(docs));
+  } catch (err) {
+    console.error('Không thể lưu danh sách văn bản:', err);
+  }
+}
+
+function saveDraftState(docId, yDoc) {
+  if (!docId || !yDoc) return true;
+  try {
+    const update = Y.encodeStateAsUpdate(yDoc);
+    const encoded = uint8ArrayToBase64(update);
+    localStorage.setItem(DRAFT_STATE_PREFIX + docId, encoded);
+    return true;
+  } catch (err) {
+    console.error('Không thể lưu nội dung bản nháp:', err);
+    return false;
+  }
+}
+
+function loadDraftStateIntoDoc(docId, yDoc) {
+  if (!docId || !yDoc) return false;
+  try {
+    const encoded = localStorage.getItem(DRAFT_STATE_PREFIX + docId);
+    if (!encoded) return false;
+    const bytes = base64ToUint8Array(encoded);
+    if (bytes.length > 0) {
+      Y.applyUpdate(yDoc, bytes);
+    }
+    return true;
+  } catch (err) {
+    console.error('Không thể nạp nội dung bản nháp:', err);
+    return false;
+  }
+}
+
+function deleteDraftState(docId) {
+  if (!docId) return;
+  localStorage.removeItem(DRAFT_STATE_PREFIX + docId);
+}
+
+function formatRelativeTime(timestamp) {
+  if (!timestamp) return '';
+  const diffSec = Math.floor((Date.now() - timestamp) / 1000);
+  if (diffSec < 60) return 'Vừa xong';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin} phút trước`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `${diffHours} giờ trước`;
+  const d = new Date(timestamp);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  return `${hh}:${mm} ${dd}/${mo}`;
+}
+
+function getInitialAppState() {
+  const urlParams = new URLSearchParams(window.location.search);
+  const initialRoomId = urlParams.get('room');
+  const initialReadOnly =
+    urlParams.get('mode') === 'readonly' || urlParams.get('mode') === 'view';
+  const savedDocs = loadHostDocs();
+
+  if (initialRoomId) {
+    const isStoredCreator =
+      sessionStorage.getItem(CREATOR_FLAG_PREFIX + initialRoomId) === 'true';
+    const hasCreatorKey = Boolean(
+      sessionStorage.getItem(CREATOR_KEY_PREFIX + initialRoomId)
+    );
+    const matchedDoc = savedDocs.find((d) => d.roomId === initialRoomId);
+    return {
+      initialDoc: new Y.Doc(),
+      initialRoomId,
+      initialReadOnly,
+      initialViewState: isStoredCreator && hasCreatorKey ? 'RESTORING' : 'LOCKED',
+      initialIsCreator: isStoredCreator,
+      initialHostDocs: savedDocs,
+      initialActiveDocId: isStoredCreator && matchedDoc ? matchedDoc.id : null,
+      needsInitialPersist: false,
+    };
+  }
+
+  const localDocs = savedDocs
+    .filter((d) => d.type === 'LOCAL')
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+
+  const sessionLocalId = sessionStorage.getItem(ACTIVE_LOCAL_DOC_KEY);
+  const resumedDoc =
+    (sessionLocalId && localDocs.find((d) => d.id === sessionLocalId)) ||
+    localDocs[0] ||
+    null;
+
+  if (resumedDoc) {
+    const yDoc = new Y.Doc();
+    loadDraftStateIntoDoc(resumedDoc.id, yDoc);
+    return {
+      initialDoc: yDoc,
+      initialRoomId: null,
+      initialReadOnly,
+      initialViewState: 'LOCAL',
+      initialIsCreator: true,
+      initialHostDocs: savedDocs,
+      initialActiveDocId: resumedDoc.id,
+      needsInitialPersist: false,
+    };
+  }
+
+  const now = Date.now();
+  const firstDraftId = crypto.randomUUID();
+  const firstDraft = {
+    id: firstDraftId,
+    type: 'LOCAL',
+    roomId: null,
+    title: 'Văn bản không tiêu đề',
+    preview: '',
+    createdAt: now,
+    updatedAt: now,
+  };
+  return {
+    initialDoc: new Y.Doc(),
+    initialRoomId: null,
+    initialReadOnly,
+    initialViewState: 'LOCAL',
+    initialIsCreator: true,
+    initialHostDocs: [firstDraft, ...savedDocs],
+    initialActiveDocId: firstDraftId,
+    needsInitialPersist: true,
+  };
 }
 
 async function encryptData(uint8Array, aesKey) {
@@ -2141,6 +2377,296 @@ function UnlockScreen({ roomId, onUnlock, onCancel }) {
   );
 }
 
+// Danh sách bản nháp & trang văn bản đã tạo của Host (Slide-over Drawer)
+function HostDocumentsDrawer({
+  isOpen,
+  onClose,
+  docs,
+  activeDocId,
+  activeRoomId,
+  onSelectDoc,
+  onCreateNewDoc,
+  onDeleteDoc,
+}) {
+  const [searchTerm, setSearchTerm] = useState('');
+  const [filterType, setFilterType] = useState('ALL'); // 'ALL' | 'LOCAL' | 'SHARED'
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        setConfirmDeleteId(null);
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
+
+  if (!isOpen) return null;
+
+  const sortedDocs = [...docs].sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  const localCount = sortedDocs.filter((d) => d.type === 'LOCAL').length;
+  const sharedCount = sortedDocs.filter((d) => d.type === 'SHARED').length;
+
+  const query = searchTerm.trim().toLowerCase();
+  const filteredDocs = sortedDocs.filter((item) => {
+    if (filterType !== 'ALL' && item.type !== filterType) return false;
+    if (!query) return true;
+    const matchTitle = (item.title || '').toLowerCase().includes(query);
+    const matchPreview = (item.preview || '').toLowerCase().includes(query);
+    const matchRoom = (item.roomId || '').toLowerCase().includes(query);
+    return matchTitle || matchPreview || matchRoom;
+  });
+
+  const handleClose = () => {
+    setConfirmDeleteId(null);
+    onClose();
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex">
+      {/* Backdrop */}
+      <div
+        className="fixed inset-0 bg-black/40 backdrop-blur-xs transition-opacity"
+        onClick={handleClose}
+      />
+
+      {/* Left Slide-over Panel */}
+      <aside className="relative z-10 w-full max-w-md bg-white h-full shadow-2xl border-r border-gray-200 flex flex-col">
+        {/* Drawer Header */}
+        <div className="px-5 py-4 border-b border-gray-200 flex items-center justify-between gap-3 bg-gray-50/70">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 bg-blue-600 rounded-lg flex items-center justify-center text-white shrink-0 shadow-xs">
+              <FolderOpen className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h2 className="text-base font-bold text-gray-900 truncate">
+                  Văn bản của tôi
+                </h2>
+                <span className="text-xs font-semibold bg-gray-200 text-gray-700 px-2 py-0.5 rounded-full">
+                  {sortedDocs.length}
+                </span>
+              </div>
+              <p className="text-xs text-gray-500 truncate">
+                Bản nháp & trang văn bản bạn đã tạo
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleClose}
+            className="p-1.5 text-gray-500 hover:text-gray-800 hover:bg-gray-200/70 rounded-lg transition-colors"
+            title="Đóng danh sách (Esc)"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Quick Create + Search + Filter */}
+        <div className="p-4 border-b border-gray-100 space-y-3 bg-white">
+          <button
+            type="button"
+            onClick={() => {
+              setConfirmDeleteId(null);
+              onCreateNewDoc();
+            }}
+            className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded-xl font-semibold text-sm shadow-xs transition-colors flex items-center justify-center gap-2"
+          >
+            <Plus className="w-4 h-4" />
+            Tạo văn bản mới
+          </button>
+
+          <div className="relative">
+            <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Tìm theo tiêu đề, nội dung hoặc mã phòng..."
+              className="w-full pl-9 pr-8 py-2 bg-gray-50 border border-gray-200 rounded-lg text-xs text-gray-800 focus:bg-white focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-hidden transition-all"
+            />
+            {searchTerm && (
+              <button
+                type="button"
+                onClick={() => setSearchTerm('')}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                title="Xóa từ khóa"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setFilterType('ALL')}
+              className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-semibold transition-all ${
+                filterType === 'ALL'
+                  ? 'bg-gray-900 text-white shadow-2xs'
+                  : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+              }`}
+            >
+              Tất cả ({sortedDocs.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterType('LOCAL')}
+              className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-semibold transition-all ${
+                filterType === 'LOCAL'
+                  ? 'bg-amber-600 text-white shadow-2xs'
+                  : 'bg-amber-50 text-amber-800 hover:bg-amber-100'
+              }`}
+            >
+              Bản nháp ({localCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setFilterType('SHARED')}
+              className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-semibold transition-all ${
+                filterType === 'SHARED'
+                  ? 'bg-blue-600 text-white shadow-2xs'
+                  : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
+              }`}
+            >
+              Chia sẻ ({sharedCount})
+            </button>
+          </div>
+        </div>
+
+        {/* Documents List */}
+        <div className="flex-1 overflow-y-auto p-3 space-y-2 bg-gray-50/50">
+          {filteredDocs.length === 0 ? (
+            <div className="py-12 px-4 text-center">
+              <div className="w-12 h-12 bg-gray-100 rounded-full flex items-center justify-center mx-auto mb-3 text-gray-400">
+                <FileText className="w-6 h-6" />
+              </div>
+              <p className="text-sm font-semibold text-gray-700 mb-1">
+                {sortedDocs.length === 0
+                  ? 'Chưa có văn bản nào'
+                  : 'Không tìm thấy văn bản phù hợp'}
+              </p>
+              <p className="text-xs text-gray-500">
+                {sortedDocs.length === 0
+                  ? 'Bấm "Tạo văn bản mới" ở trên để bắt đầu soạn thảo.'
+                  : 'Thử thay đổi bộ lọc hoặc từ khóa tìm kiếm.'}
+              </p>
+            </div>
+          ) : (
+            filteredDocs.map((item) => {
+              const isActive =
+                (activeDocId && item.id === activeDocId) ||
+                (activeRoomId && item.type === 'SHARED' && item.roomId === activeRoomId);
+              const isConfirming = confirmDeleteId === item.id;
+
+              return (
+                <div
+                  key={item.id}
+                  onClick={() => {
+                    if (isConfirming) return;
+                    setConfirmDeleteId(null);
+                    onSelectDoc(item);
+                  }}
+                  className={`group rounded-xl border p-3.5 transition-all cursor-pointer ${
+                    isActive
+                      ? 'bg-blue-50/70 border-blue-400 shadow-xs'
+                      : 'bg-white border-gray-200 hover:border-blue-300 hover:shadow-xs'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2 mb-1.5">
+                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                      <span className="font-semibold text-sm text-gray-900 truncate">
+                        {item.title || 'Văn bản không tiêu đề'}
+                      </span>
+                      {isActive && (
+                        <span className="text-[10px] font-bold uppercase tracking-wide bg-blue-600 text-white px-1.5 py-0.5 rounded shrink-0">
+                          Đang mở
+                        </span>
+                      )}
+                    </div>
+
+                    {!isConfirming ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setConfirmDeleteId(item.id);
+                        }}
+                        className="p-1.5 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition-colors shrink-0"
+                        title="Xóa văn bản này"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    ) : (
+                      <div
+                        className="flex items-center gap-1 shrink-0"
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmDeleteId(null);
+                            onDeleteDoc(item);
+                          }}
+                          className="px-2 py-1 bg-red-600 hover:bg-red-700 text-white text-[11px] font-semibold rounded-md transition-colors"
+                        >
+                          Xóa
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="px-2 py-1 bg-gray-100 hover:bg-gray-200 text-gray-700 text-[11px] font-medium rounded-md transition-colors"
+                        >
+                          Hủy
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <p className="text-xs text-gray-500 truncate mb-2.5">
+                    {item.preview ? (
+                      item.preview
+                    ) : (
+                      <span className="italic text-gray-400">Chưa có nội dung...</span>
+                    )}
+                  </p>
+
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    {item.type === 'SHARED' ? (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-100/80 text-blue-700 font-semibold">
+                        <Shield className="w-3 h-3 shrink-0" />
+                        <span>Chia sẻ</span>
+                        {item.roomId && (
+                          <span className="font-mono text-[10px] bg-white/80 px-1 rounded">
+                            {item.roomId}
+                          </span>
+                        )}
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100/80 text-amber-800 font-semibold">
+                        <FileText className="w-3 h-3 shrink-0" />
+                        <span>Bản nháp</span>
+                      </span>
+                    )}
+
+                    <span className="inline-flex items-center gap-1 text-gray-400 shrink-0">
+                      <Clock className="w-3 h-3" />
+                      {formatRelativeTime(item.updatedAt || item.createdAt)}
+                    </span>
+                  </div>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </aside>
+    </div>
+  );
+}
+
 // ==========================================
 // 4. KHÔNG GIAN LÀM VIỆC CHÍNH (Workspace)
 // ==========================================
@@ -2150,6 +2676,9 @@ function Workspace({
   roomId,
   aesKey,
   isCreator,
+  hostDocsCount = 0,
+  onOpenDocsDrawer,
+  onCreateNewDoc,
   onShareRequest,
   onJoinRequest,
   onStopShare,
@@ -2199,6 +2728,11 @@ function Workspace({
   const sharedArrayRef = useRef(null);
   const roomMetaRef = useRef(null);
   const networkDocRef = useRef(null);
+
+  // Reset cờ đẩy dữ liệu ban đầu khi chuyển sang tài liệu/phòng khác
+  useEffect(() => {
+    hasPushedInitial.current = false;
+  }, [roomId, doc]);
 
   // Đồng bộ cấu hình quyền (chủ phòng khóa người xem) qua doc.getMap('docConfig')
   useEffect(() => {
@@ -2420,6 +2954,7 @@ function Workspace({
     const sharedArray = sharedDoc.getArray('e2ee-updates');
     const roomMeta = sharedDoc.getMap('room-meta');
     let isApplyingRemote = false;
+    let isCleanedUp = false;
 
     const p = new WebsocketProvider('ws://localhost:1234', roomId, sharedDoc);
     networkDocRef.current = sharedDoc;
@@ -2483,54 +3018,71 @@ function Workspace({
 
     // 1. TẢI VỀ & GIẢI MÃ KHI ĐỒNG BỘ LẦN ĐẦU
     p.on('sync', async (isSynced) => {
-      if (!isSynced) return;
+      if (!isSynced || isCleanedUp) return;
 
-      if (!isCreator && roomMeta.get('closed') === true) {
+      if (roomMeta.get('closed') === true) {
+        if (isCreator) {
+          clearCreatorSession(roomId, true);
+        }
         onShowToast(`Phòng "${roomId}" đã kết thúc phiên chia sẻ.`, 'warning');
-        onStopShare(true);
+        onStopShare(true, isCreator ? roomId : null);
         return;
       }
 
-      if (isCreator && !hasPushedInitial.current) {
-        roomMeta.set('closed', false);
-        const fullState = Y.encodeStateAsUpdate(doc);
-        const encrypted = await encryptData(fullState, aesKey);
-        sharedArray.push([encrypted]);
-        hasPushedInitial.current = true;
-      } else if (!isCreator) {
-        const allEncrypted = sharedArray.toArray();
-        if (allEncrypted.length > 0) {
+      const allEncrypted = sharedArray.toArray();
+      if (allEncrypted.length > 0) {
+        try {
+          const decryptedUpdates = await Promise.all(
+            allEncrypted.map((blob) => decryptData(blob, aesKey))
+          );
+          if (isCleanedUp) return;
+          const merged = Y.mergeUpdates(decryptedUpdates);
           isApplyingRemote = true;
           try {
-            const decryptedUpdates = await Promise.all(
-              allEncrypted.map((blob) => decryptData(blob, aesKey))
-            );
-            const merged = Y.mergeUpdates(decryptedUpdates);
             Y.applyUpdate(doc, merged, 'remote');
-          } catch (e) {
-            console.error('Lỗi giải mã lịch sử ban đầu:', e);
-            setDecryptError(true);
-            setSyncStatus('Lỗi mật khẩu giải mã!');
           } finally {
             isApplyingRemote = false;
           }
+          if (isCreator) {
+            hasPushedInitial.current = true;
+          }
+        } catch (e) {
+          if (isCleanedUp) return;
+          console.error('Lỗi giải mã lịch sử ban đầu:', e);
+          if (isCreator) {
+            clearCreatorSession(roomId, false);
+          }
+          setDecryptError(true);
+          setSyncStatus('Lỗi mật khẩu giải mã!');
         }
+      } else if (isCreator && !hasPushedInitial.current) {
+        roomMeta.set('closed', false);
+        const fullState = Y.encodeStateAsUpdate(doc);
+        const encrypted = await encryptData(fullState, aesKey);
+        if (isCleanedUp) return;
+        sharedArray.push([encrypted]);
+        hasPushedInitial.current = true;
       }
     });
 
     // 2. LẮNG NGHE CẬP NHẬT TỪ MẠNG
     const handleRemoteArrayEvent = async (event) => {
-      if (event.transaction.local) return;
+      if (event.transaction.local || isCleanedUp) return;
 
       for (const op of event.changes.delta) {
         if (op.insert) {
           for (const blob of op.insert) {
             try {
               const decrypted = await decryptData(blob, aesKey);
+              if (isCleanedUp) return;
               isApplyingRemote = true;
               Y.applyUpdate(doc, decrypted, 'remote');
             } catch (e) {
+              if (isCleanedUp) return;
               console.error('Lỗi giải mã cập nhật từ mạng:', e);
+              if (isCreator) {
+                clearCreatorSession(roomId, false);
+              }
               setDecryptError(true);
             } finally {
               isApplyingRemote = false;
@@ -2543,7 +3095,7 @@ function Workspace({
 
     // 3. LẮNG NGHE THAO TÁC CỤC BỘ & ĐẨY LÊN MẠNG
     const handleLocalUpdate = async (update, origin) => {
-      if (origin === 'remote' || isApplyingRemote || decryptErrorRef.current) return;
+      if (origin === 'remote' || isApplyingRemote || decryptErrorRef.current || isCleanedUp) return;
 
       // Bảo vệ: Nếu là người xem và chủ phòng đang khóa quyền sửa, chặn không gửi update lên mạng
       const docConfig = doc.getMap('docConfig');
@@ -2554,6 +3106,7 @@ function Workspace({
 
       try {
         const encrypted = await encryptData(update, aesKey);
+        if (isCleanedUp) return;
         sharedArray.push([encrypted]);
 
         if (sharedArray.length >= 50) {
@@ -2566,6 +3119,7 @@ function Workspace({
     doc.on('update', handleLocalUpdate);
 
     return () => {
+      isCleanedUp = true;
       awareness.off('change', handleAwarenessChange);
       roomMeta.unobserve(handleMetaChange);
       sharedArray.unobserve(handleRemoteArrayEvent);
@@ -2578,20 +3132,21 @@ function Workspace({
 
   // Xử lý ngắt kết nối / Hủy chia sẻ
   const handleDisconnectRoom = () => {
-    if (isCreator && networkDocRef.current && sharedArrayRef.current && roomMetaRef.current) {
+    if (isCreator && !decryptError && networkDocRef.current && sharedArrayRef.current && roomMetaRef.current) {
       networkDocRef.current.transact(() => {
         roomMetaRef.current.set('closed', true);
         sharedArrayRef.current.delete(0, sharedArrayRef.current.length);
       });
-      if (roomId) {
-        sessionStorage.removeItem('e2ee_creator_' + roomId);
-      }
+      clearCreatorSession(roomId, true);
 
       setTimeout(() => {
         onShowToast('Đã huỷ chia sẻ phòng và xóa dữ liệu trên máy chủ.', 'info');
         onStopShare(false);
       }, 150);
     } else {
+      if (isCreator) {
+        clearCreatorSession(roomId, false);
+      }
       onShowToast(`Đã rời khỏi phòng "${roomId}".`, 'info');
       onStopShare(true);
     }
@@ -2666,6 +3221,20 @@ function Workspace({
           <div className="w-10 h-10 bg-gray-900 rounded-lg flex items-center justify-center text-white shrink-0 shadow-xs">
             <FileEdit className="w-5 h-5" />
           </div>
+          {isCreator && onOpenDocsDrawer && (
+            <button
+              type="button"
+              onClick={onOpenDocsDrawer}
+              className="px-2.5 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-lg font-semibold text-xs border border-blue-200 shadow-xs transition-all flex items-center gap-1.5 shrink-0 whitespace-nowrap"
+              title="Mở danh sách bản nháp & trang văn bản bạn đã tạo"
+            >
+              <FolderOpen className="w-4 h-4 shrink-0" />
+              <span className="hidden lg:inline">Văn bản của tôi</span>
+              <span className="bg-blue-600 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full leading-none">
+                {hostDocsCount}
+              </span>
+            </button>
+          )}
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <input
@@ -2676,23 +3245,23 @@ function Workspace({
                 placeholder="Văn bản không tiêu đề"
                 className={`text-lg font-bold text-gray-900 leading-tight bg-transparent border-b border-transparent ${
                   effectiveReadOnly ? 'cursor-default' : 'hover:border-gray-300 focus:border-blue-500 focus:outline-hidden'
-                } transition-all px-1 py-0.5 rounded w-48 sm:w-72 truncate`}
+                } transition-all px-1 py-0.5 rounded w-44 sm:w-64 truncate`}
                 title={effectiveReadOnly ? 'Văn bản đang ở chế độ chỉ đọc (khóa tiêu đề)' : 'Nhấp để sửa tiêu đề văn bản (tự động đồng bộ E2EE)'}
               />
               {/* Nút Tạo mới văn bản nhanh đặt ngay bên cạnh tiêu đề */}
               <button
                 type="button"
                 onClick={() => {
-                  if (viewState === 'SHARED') {
+                  if (viewState === 'SHARED' && !isCreator) {
                     if (window.confirm('Tạo văn bản mới sẽ rời khỏi phòng hiện tại. Bạn có muốn tiếp tục?')) {
-                      window.location.href = window.location.pathname;
+                      onCreateNewDoc?.();
                     }
                   } else {
-                    window.location.reload();
+                    onCreateNewDoc?.();
                   }
                 }}
                 className="px-2 py-1 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg font-medium text-xs border border-gray-200 shadow-xs transition-all flex items-center gap-1 shrink-0 whitespace-nowrap"
-                title="Tạo văn bản mới"
+                title="Tạo văn bản mới và tự động lưu vào danh sách"
               >
                 <Plus className="w-3.5 h-3.5 text-gray-600 shrink-0" />
                 <span className="hidden sm:inline">Tạo mới</span>
@@ -2902,7 +3471,10 @@ function Workspace({
                 Về lại bản nháp
               </button>
               <button
-                onClick={() => window.location.reload()}
+                onClick={() => {
+                  clearCreatorSession(roomId, false);
+                  window.location.reload();
+                }}
                 className="px-5 py-2.5 bg-gray-900 text-white rounded-lg font-medium hover:bg-gray-800 transition-colors text-sm"
               >
                 Tải lại & Nhập lại mật khẩu
@@ -2957,22 +3529,53 @@ function Workspace({
 // 5. BỘ ĐIỀU HƯỚNG TRẠNG THÁI (App Root)
 // ==========================================
 export default function App() {
-  const [doc, setDoc] = useState(() => new Y.Doc());
-  const urlParams = new URLSearchParams(window.location.search);
-  const initialRoomId = urlParams.get('room');
-  const initialReadOnly = urlParams.get('mode') === 'readonly' || urlParams.get('mode') === 'view';
+  const [bootState] = useState(() => getInitialAppState());
+  const [doc, setDoc] = useState(() => bootState.initialDoc);
+  const [hostDocs, setHostDocs] = useState(() => bootState.initialHostDocs);
+  const [activeDocId, setActiveDocId] = useState(() => bootState.initialActiveDocId);
 
-  const [viewState, setViewState] = useState(initialRoomId ? 'LOCKED' : 'LOCAL');
-  const [roomId, setRoomId] = useState(initialRoomId);
+  const [viewState, setViewState] = useState(() => bootState.initialViewState);
+  const [roomId, setRoomId] = useState(() => bootState.initialRoomId);
   const [aesKey, setAesKey] = useState(null);
-  const [isCreator, setIsCreator] = useState(() => {
-    if (!initialRoomId) return true; // Nếu đang ở chế độ bản nháp cục bộ thì người dùng là người tạo
-    return sessionStorage.getItem('e2ee_creator_' + initialRoomId) === 'true';
-  });
+  const [isCreator, setIsCreator] = useState(() => bootState.initialIsCreator);
 
   const [isShareModalOpen, setIsShareModalOpen] = useState(false);
   const [isJoinModalOpen, setIsJoinModalOpen] = useState(false);
+  const [isDocsDrawerOpen, setIsDocsDrawerOpen] = useState(false);
   const [toast, setToast] = useState(null);
+
+  const docRef = useRef(doc);
+  const hostDocsRef = useRef(hostDocs);
+  const activeDocIdRef = useRef(activeDocId);
+  const viewStateRef = useRef(viewState);
+  const roomIdRef = useRef(roomId);
+  const isCreatorRef = useRef(isCreator);
+  const deletedDocIdsRef = useRef(new Set());
+
+  useEffect(() => {
+    docRef.current = doc;
+    hostDocsRef.current = hostDocs;
+    activeDocIdRef.current = activeDocId;
+    viewStateRef.current = viewState;
+    roomIdRef.current = roomId;
+    isCreatorRef.current = isCreator;
+  }, [doc, hostDocs, activeDocId, viewState, roomId, isCreator]);
+
+  const commitHostDocs = useCallback((nextDocs) => {
+    hostDocsRef.current = nextDocs;
+    saveHostDocs(nextDocs);
+    setHostDocs(nextDocs);
+  }, []);
+
+  // Lưu bản nháp mặc định ban đầu (chỉ chạy khi khởi tạo lần đầu chưa có dữ liệu)
+  useEffect(() => {
+    if (bootState.needsInitialPersist) {
+      saveHostDocs(bootState.initialHostDocs);
+    }
+    if (bootState.initialViewState === 'LOCAL' && bootState.initialActiveDocId) {
+      sessionStorage.setItem(ACTIVE_LOCAL_DOC_KEY, bootState.initialActiveDocId);
+    }
+  }, [bootState]);
 
   const showToast = useCallback((message, type = 'info') => {
     setToast({ message, type });
@@ -2981,11 +3584,372 @@ export default function App() {
     }, 5000);
   }, []);
 
+  // Hàm lưu nhanh trạng thái hiện tại của văn bản đang mở vào danh sách của host
+  const persistDocSnapshot = useCallback(
+    (targetDoc, currentViewState, currentRoomId, currentIsCreator) => {
+      if (!currentIsCreator) return;
+      if (currentViewState !== 'LOCAL' && currentViewState !== 'SHARED') return;
+
+      const currentActiveId = activeDocIdRef.current;
+      if (currentActiveId && deletedDocIdsRef.current.has(currentActiveId)) {
+        return;
+      }
+
+      const currentTitle = targetDoc.getText('title').toString().trim() || 'Văn bản không tiêu đề';
+      const currentPreview = extractDocPreview(targetDoc);
+      const hasContent = currentTitle !== 'Văn bản không tiêu đề' || currentPreview.length > 0;
+
+      const prevDocs = hostDocsRef.current;
+      let existingIndex = -1;
+      if (currentViewState === 'SHARED' && currentRoomId) {
+        existingIndex = prevDocs.findIndex((d) => d.roomId === currentRoomId);
+      } else if (currentActiveId) {
+        existingIndex = prevDocs.findIndex((d) => d.id === currentActiveId);
+      }
+
+      const now = Date.now();
+      let resolvedId = existingIndex !== -1 ? prevDocs[existingIndex].id : currentActiveId;
+      let nextDocs;
+
+      if (existingIndex !== -1) {
+        const existing = prevDocs[existingIndex];
+        const updatedItem = {
+          ...existing,
+          title: currentTitle,
+          preview: currentPreview,
+          type: currentViewState === 'SHARED' ? 'SHARED' : 'LOCAL',
+          roomId: currentViewState === 'SHARED' ? currentRoomId : null,
+          updatedAt: now,
+        };
+        nextDocs = [
+          updatedItem,
+          ...prevDocs.slice(0, existingIndex),
+          ...prevDocs.slice(existingIndex + 1),
+        ];
+      } else {
+        if (currentViewState === 'LOCAL' && !hasContent) {
+          return;
+        }
+        resolvedId = resolvedId || crypto.randomUUID();
+        activeDocIdRef.current = resolvedId;
+        setActiveDocId(resolvedId);
+        if (currentViewState === 'LOCAL') {
+          sessionStorage.setItem(ACTIVE_LOCAL_DOC_KEY, resolvedId);
+        }
+        const newItem = {
+          id: resolvedId,
+          type: currentViewState === 'SHARED' ? 'SHARED' : 'LOCAL',
+          roomId: currentViewState === 'SHARED' ? currentRoomId : null,
+          title: currentTitle,
+          preview: currentPreview,
+          createdAt: now,
+          updatedAt: now,
+        };
+        nextDocs = [newItem, ...prevDocs];
+      }
+
+      if (currentViewState === 'LOCAL' && resolvedId) {
+        saveDraftState(resolvedId, targetDoc);
+      }
+      commitHostDocs(nextDocs);
+    },
+    [commitHostDocs]
+  );
+
+  // Tự động cập nhật tiêu đề, trích đoạn & lưu bản nháp cục bộ khi host chỉnh sửa
+  useEffect(() => {
+    if (!isCreator) return;
+    if (viewState !== 'LOCAL' && viewState !== 'SHARED') return;
+
+    let saveTimer = null;
+
+    const handleDocUpdate = () => {
+      if (saveTimer) clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => {
+        persistDocSnapshot(doc, viewState, roomId, isCreator);
+      }, 300);
+    };
+
+    const handleBeforeUnload = () => {
+      if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+      }
+      if (viewState === 'LOCAL' && activeDocIdRef.current && !deletedDocIdsRef.current.has(activeDocIdRef.current)) {
+        saveDraftState(activeDocIdRef.current, doc);
+      }
+    };
+
+    doc.on('update', handleDocUpdate);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+
+    return () => {
+      doc.off('update', handleDocUpdate);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      if (saveTimer) clearTimeout(saveTimer);
+    };
+  }, [doc, isCreator, viewState, roomId, persistDocSnapshot]);
+
+  // Tự động khôi phục phiên E2EE cho chủ phòng khi reload trang mà không cần nhập lại mật khẩu
+  useEffect(() => {
+    if (viewState !== 'RESTORING' || !roomId) return;
+
+    let isCancelled = false;
+    (async () => {
+      try {
+        const restoredKey = await loadCreatorKeyFromSession(roomId);
+        if (isCancelled) return;
+        if (restoredKey) {
+          setAesKey(restoredKey);
+          setIsCreator(true);
+          setViewState('SHARED');
+        } else {
+          clearCreatorSession(roomId, false);
+          setViewState('LOCKED');
+        }
+      } catch (err) {
+        console.error('Lỗi khôi phục phiên chủ phòng:', err);
+        if (isCancelled) return;
+        clearCreatorSession(roomId, false);
+        setViewState('LOCKED');
+      }
+    })();
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [viewState, roomId]);
+
+  // Tạo văn bản mới và tự động thêm vào danh sách của host
+  const handleCreateNewDoc = useCallback(() => {
+    const wasShared = viewStateRef.current === 'SHARED' && isCreatorRef.current;
+
+    // Lưu bản nháp hiện tại trước khi chuyển
+    if (viewStateRef.current === 'LOCAL' && isCreatorRef.current && activeDocIdRef.current) {
+      persistDocSnapshot(docRef.current, 'LOCAL', null, true);
+    }
+
+    const now = Date.now();
+    const newId = crypto.randomUUID();
+    const newEntry = {
+      id: newId,
+      type: 'LOCAL',
+      roomId: null,
+      title: 'Văn bản không tiêu đề',
+      preview: '',
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    commitHostDocs([newEntry, ...hostDocsRef.current]);
+
+    activeDocIdRef.current = newId;
+    setActiveDocId(newId);
+    sessionStorage.setItem(ACTIVE_LOCAL_DOC_KEY, newId);
+
+    setDoc((prevDoc) => {
+      prevDoc.destroy();
+      return new Y.Doc();
+    });
+    setRoomId(null);
+    setAesKey(null);
+    setIsCreator(true);
+    setViewState('LOCAL');
+    setIsDocsDrawerOpen(false);
+
+    window.history.pushState({}, '', window.location.pathname);
+    showToast(
+      wasShared
+        ? 'Đã tạo bản nháp mới! Phòng cũ vẫn được lưu trong Văn bản của tôi.'
+        : 'Đã tạo văn bản mới và thêm vào danh sách!',
+      'info'
+    );
+  }, [commitHostDocs, persistDocSnapshot, showToast]);
+
+  // Mở nhanh một bản nháp hoặc phòng chia sẻ từ danh sách của host
+  const handleSelectDoc = useCallback(
+    async (item) => {
+      if (!item) return;
+
+      const isAlreadyOpen =
+        (item.type === 'LOCAL' && viewStateRef.current === 'LOCAL' && activeDocIdRef.current === item.id) ||
+        (item.type === 'SHARED' && viewStateRef.current === 'SHARED' && roomIdRef.current === item.roomId);
+
+      if (isAlreadyOpen) {
+        setIsDocsDrawerOpen(false);
+        return;
+      }
+
+      // Lưu bản nháp hiện tại trước khi chuyển sang văn bản khác
+      if (viewStateRef.current === 'LOCAL' && isCreatorRef.current && activeDocIdRef.current) {
+        persistDocSnapshot(docRef.current, 'LOCAL', null, true);
+      }
+
+      if (item.type === 'LOCAL') {
+        const nextDoc = new Y.Doc();
+        loadDraftStateIntoDoc(item.id, nextDoc);
+
+        activeDocIdRef.current = item.id;
+        setActiveDocId(item.id);
+        sessionStorage.setItem(ACTIVE_LOCAL_DOC_KEY, item.id);
+
+        setDoc((prevDoc) => {
+          prevDoc.destroy();
+          return nextDoc;
+        });
+        setRoomId(null);
+        setAesKey(null);
+        setIsCreator(true);
+        setViewState('LOCAL');
+        setIsDocsDrawerOpen(false);
+
+        window.history.pushState({}, '', window.location.pathname);
+        return;
+      }
+
+      // Trường hợp chọn một trang đang chia sẻ (SHARED)
+      if (item.type === 'SHARED' && item.roomId) {
+        const targetRoomId = item.roomId;
+        setIsDocsDrawerOpen(false);
+
+        try {
+          const savedKey = await loadCreatorKeyFromSession(targetRoomId);
+          if (savedKey) {
+            sessionStorage.setItem(CREATOR_FLAG_PREFIX + targetRoomId, 'true');
+            activeDocIdRef.current = item.id;
+            setActiveDocId(item.id);
+            setDoc((prevDoc) => {
+              prevDoc.destroy();
+              return new Y.Doc();
+            });
+            setRoomId(targetRoomId);
+            setAesKey(savedKey);
+            setIsCreator(true);
+            setViewState('SHARED');
+            window.history.pushState({}, '', `?room=${targetRoomId}`);
+            return;
+          }
+        } catch (err) {
+          console.error('Lỗi nạp khóa phòng từ phiên:', err);
+          clearCreatorSession(targetRoomId, false);
+        }
+
+        // Phiên trình duyệt mới chưa có khóa trong sessionStorage -> yêu cầu nhập mật khẩu nhưng vẫn giữ quyền chủ phòng
+        sessionStorage.setItem(CREATOR_FLAG_PREFIX + targetRoomId, 'true');
+        activeDocIdRef.current = item.id;
+        setActiveDocId(item.id);
+        setDoc((prevDoc) => {
+          prevDoc.destroy();
+          return new Y.Doc();
+        });
+        setRoomId(targetRoomId);
+        setAesKey(null);
+        setIsCreator(true);
+        setViewState('LOCKED');
+        window.history.pushState({}, '', `?room=${targetRoomId}`);
+      }
+    },
+    [persistDocSnapshot]
+  );
+
+  // Xóa bản nháp / trang văn bản không cần dùng đến khỏi danh sách của host
+  const handleDeleteDoc = useCallback(
+    (item) => {
+      if (!item) return;
+
+      deletedDocIdsRef.current.add(item.id);
+
+      if (item.type === 'LOCAL') {
+        deleteDraftState(item.id);
+      } else if (item.type === 'SHARED' && item.roomId) {
+        clearCreatorSession(item.roomId, true);
+      }
+
+      const isDeletingActive =
+        activeDocIdRef.current === item.id ||
+        (item.type === 'SHARED' && viewStateRef.current === 'SHARED' && roomIdRef.current === item.roomId);
+
+      const nextDocs = hostDocsRef.current.filter((d) => d.id !== item.id);
+      commitHostDocs(nextDocs);
+
+      if (isDeletingActive) {
+        const remainingLocal = nextDocs
+          .filter((d) => d.type === 'LOCAL')
+          .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+        const fallbackLocalDoc = remainingLocal[0] || null;
+
+        if (fallbackLocalDoc) {
+          const nextDoc = new Y.Doc();
+          loadDraftStateIntoDoc(fallbackLocalDoc.id, nextDoc);
+          activeDocIdRef.current = fallbackLocalDoc.id;
+          setActiveDocId(fallbackLocalDoc.id);
+          sessionStorage.setItem(ACTIVE_LOCAL_DOC_KEY, fallbackLocalDoc.id);
+          setDoc((prevDoc) => {
+            prevDoc.destroy();
+            return nextDoc;
+          });
+        } else {
+          activeDocIdRef.current = null;
+          setActiveDocId(null);
+          sessionStorage.removeItem(ACTIVE_LOCAL_DOC_KEY);
+          setDoc((prevDoc) => {
+            prevDoc.destroy();
+            return new Y.Doc();
+          });
+        }
+        setRoomId(null);
+        setAesKey(null);
+        setIsCreator(true);
+        setViewState('LOCAL');
+        window.history.pushState({}, '', window.location.pathname);
+      }
+
+      showToast(
+        item.type === 'LOCAL'
+          ? `Đã xóa bản nháp "${item.title || 'Văn bản không tiêu đề'}".`
+          : `Đã xóa "${item.title || 'Văn bản không tiêu đề'}" khỏi danh sách văn bản.`,
+        'info'
+      );
+    },
+    [commitHostDocs, showToast]
+  );
+
   const handleCreateShare = async (password) => {
     const newRoomId = crypto.randomUUID().split('-')[0];
-    const key = await deriveAESKey(password, newRoomId);
+    const key = await deriveAESKey(password, newRoomId, true);
 
-    sessionStorage.setItem('e2ee_creator_' + newRoomId, 'true');
+    sessionStorage.setItem(CREATOR_FLAG_PREFIX + newRoomId, 'true');
+    await saveCreatorKeyToSession(newRoomId, key);
+
+    const currentTitle = doc.getText('title').toString().trim() || 'Văn bản không tiêu đề';
+    const currentPreview = extractDocPreview(doc);
+    const currentId = activeDocIdRef.current;
+    const now = Date.now();
+    const targetId = currentId || crypto.randomUUID();
+
+    // Chuyển mục bản nháp hiện tại sang trạng thái Đang chia sẻ và dọn bản lưu plaintext cục bộ
+    deleteDraftState(targetId);
+    sessionStorage.removeItem(ACTIVE_LOCAL_DOC_KEY);
+    activeDocIdRef.current = targetId;
+    setActiveDocId(targetId);
+
+    const prevDocs = hostDocsRef.current;
+    const idx = prevDocs.findIndex((d) => d.id === targetId);
+    const updatedItem = {
+      id: targetId,
+      type: 'SHARED',
+      roomId: newRoomId,
+      title: currentTitle,
+      preview: currentPreview,
+      createdAt: idx !== -1 ? prevDocs[idx].createdAt : now,
+      updatedAt: now,
+    };
+    const nextDocs =
+      idx !== -1
+        ? [updatedItem, ...prevDocs.slice(0, idx), ...prevDocs.slice(idx + 1)]
+        : [updatedItem, ...prevDocs];
+    commitHostDocs(nextDocs);
+
     setRoomId(newRoomId);
     setAesKey(key);
     setIsCreator(true);
@@ -2997,8 +3961,19 @@ export default function App() {
   };
 
   const handleJoinByCode = async (targetRoomId, password) => {
-    const key = await deriveAESKey(password, targetRoomId);
-    const wasCreator = sessionStorage.getItem('e2ee_creator_' + targetRoomId) === 'true';
+    const wasCreator = sessionStorage.getItem(CREATOR_FLAG_PREFIX + targetRoomId) === 'true';
+    const key = await deriveAESKey(password, targetRoomId, wasCreator);
+    if (wasCreator) {
+      await saveCreatorKeyToSession(targetRoomId, key);
+    }
+
+    if (viewStateRef.current === 'LOCAL' && isCreatorRef.current && activeDocIdRef.current) {
+      persistDocSnapshot(docRef.current, 'LOCAL', null, true);
+    }
+
+    const matchedDoc = wasCreator ? hostDocs.find((d) => d.roomId === targetRoomId) : null;
+    activeDocIdRef.current = matchedDoc ? matchedDoc.id : null;
+    setActiveDocId(matchedDoc ? matchedDoc.id : null);
 
     setDoc((prevDoc) => {
       prevDoc.destroy();
@@ -3015,8 +3990,15 @@ export default function App() {
   };
 
   const handleUnlockJoin = async (password) => {
-    const key = await deriveAESKey(password, roomId);
-    const wasCreator = sessionStorage.getItem('e2ee_creator_' + roomId) === 'true';
+    const wasCreator = sessionStorage.getItem(CREATOR_FLAG_PREFIX + roomId) === 'true';
+    const key = await deriveAESKey(password, roomId, wasCreator);
+    if (wasCreator) {
+      await saveCreatorKeyToSession(roomId, key);
+    }
+    const matchedDoc = wasCreator ? hostDocs.find((d) => d.roomId === roomId) : null;
+    activeDocIdRef.current = matchedDoc ? matchedDoc.id : null;
+    setActiveDocId(matchedDoc ? matchedDoc.id : null);
+
     setDoc((prevDoc) => {
       prevDoc.destroy();
       return new Y.Doc();
@@ -3026,19 +4008,78 @@ export default function App() {
     setViewState('SHARED');
   };
 
-  const handleStopShare = useCallback((resetDocument = false) => {
-    if (resetDocument === true) {
-      setDoc((prevDoc) => {
-        prevDoc.destroy();
-        return new Y.Doc();
-      });
-    }
-    setViewState('LOCAL');
-    setRoomId(null);
-    setAesKey(null);
-    setIsCreator(true);
-    window.history.pushState({}, '', window.location.pathname);
-  }, []);
+  const handleStopShare = useCallback(
+    (resetDocument = false, closedRoomId = null) => {
+      if (resetDocument === true) {
+        if (closedRoomId) {
+          const nextDocs = hostDocsRef.current.filter((d) => d.roomId !== closedRoomId);
+          commitHostDocs(nextDocs);
+        }
+        activeDocIdRef.current = null;
+        setActiveDocId(null);
+        sessionStorage.removeItem(ACTIVE_LOCAL_DOC_KEY);
+        setDoc((prevDoc) => {
+          prevDoc.destroy();
+          return new Y.Doc();
+        });
+      } else {
+        // Chủ phòng bấm "Huỷ chia sẻ" và giữ lại nội dung -> chuyển mục trong danh sách về Bản nháp cục bộ
+        const currentDoc = docRef.current;
+        const currentRoom = roomIdRef.current;
+        const currentTitle = currentDoc.getText('title').toString().trim() || 'Văn bản không tiêu đề';
+        const currentPreview = extractDocPreview(currentDoc);
+        const now = Date.now();
+
+        const prevDocs = hostDocsRef.current;
+        const idx = prevDocs.findIndex(
+          (d) => (currentRoom && d.roomId === currentRoom) || d.id === activeDocIdRef.current
+        );
+        const resolvedId = idx !== -1 ? prevDocs[idx].id : activeDocIdRef.current || crypto.randomUUID();
+        activeDocIdRef.current = resolvedId;
+        setActiveDocId(resolvedId);
+        sessionStorage.setItem(ACTIVE_LOCAL_DOC_KEY, resolvedId);
+        saveDraftState(resolvedId, currentDoc);
+
+        const updatedItem = {
+          id: resolvedId,
+          type: 'LOCAL',
+          roomId: null,
+          title: currentTitle,
+          preview: currentPreview,
+          createdAt: idx !== -1 ? prevDocs[idx].createdAt : now,
+          updatedAt: now,
+        };
+        const nextDocs =
+          idx !== -1
+            ? [updatedItem, ...prevDocs.slice(0, idx), ...prevDocs.slice(idx + 1)]
+            : [updatedItem, ...prevDocs];
+        commitHostDocs(nextDocs);
+      }
+
+      setViewState('LOCAL');
+      setRoomId(null);
+      setAesKey(null);
+      setIsCreator(true);
+      window.history.pushState({}, '', window.location.pathname);
+    },
+    [commitHostDocs]
+  );
+
+  if (viewState === 'RESTORING') {
+    return (
+      <div className="min-h-screen bg-gray-50 flex items-center justify-center p-4 font-sans">
+        <div className="bg-white rounded-2xl shadow-xl max-w-md w-full p-8 text-center border border-gray-100">
+          <div className="w-16 h-16 bg-blue-50 rounded-full flex items-center justify-center mx-auto mb-4">
+            <Shield className="w-8 h-8 text-blue-600 animate-pulse" />
+          </div>
+          <h2 className="text-xl font-bold text-gray-800 mb-2">Đang khôi phục phiên chủ phòng...</h2>
+          <p className="text-gray-500 text-sm">
+            Đang mở khóa tự động tài liệu <span className="font-mono bg-gray-100 px-2 py-0.5 rounded text-gray-700 font-semibold">{roomId}</span>.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   if (viewState === 'LOCKED') {
     return (
@@ -3071,12 +4112,33 @@ export default function App() {
         roomId={roomId}
         aesKey={aesKey}
         isCreator={isCreator}
-        initialReadOnly={initialReadOnly}
+        hostDocsCount={hostDocs.length}
+        onOpenDocsDrawer={() => {
+          if (isCreator && (viewState === 'LOCAL' || viewState === 'SHARED')) {
+            persistDocSnapshot(doc, viewState, roomId, isCreator);
+          }
+          setIsDocsDrawerOpen(true);
+        }}
+        onCreateNewDoc={handleCreateNewDoc}
+        initialReadOnly={bootState.initialReadOnly}
         onShareRequest={() => setIsShareModalOpen(true)}
         onJoinRequest={() => setIsJoinModalOpen(true)}
         onStopShare={handleStopShare}
         onShowToast={showToast}
       />
+
+      {isCreator && (
+        <HostDocumentsDrawer
+          isOpen={isDocsDrawerOpen}
+          onClose={() => setIsDocsDrawerOpen(false)}
+          docs={hostDocs}
+          activeDocId={activeDocId}
+          activeRoomId={viewState === 'SHARED' ? roomId : null}
+          onSelectDoc={handleSelectDoc}
+          onCreateNewDoc={handleCreateNewDoc}
+          onDeleteDoc={handleDeleteDoc}
+        />
+      )}
 
       <ShareModal
         isOpen={isShareModalOpen}

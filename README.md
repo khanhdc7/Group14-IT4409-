@@ -12,7 +12,8 @@ Currenly (merged)
 ********************************************************************************************
 
 Chức năng:
-      - Tìm kiếm và thay thế (Đã chuẩn hóa để tìm kiếm được với các từ có dấu câu lệch nhau)
+      + Khả năng tạo/chia sẻ nhiều bản nháp. Mỗi bản nháp mới sẽ được lưu vào một list
+      + Khi reload, nếu là host sẽ không cần nhập lại mật khẩu để vào phòng
 
 Bug cần fix:
 
@@ -43,7 +44,7 @@ Chức năng hiện tại:
       + Thêm 5 phông chữ để lựa chọn
       + Định dạng gạch đầu dòng tự động cách đầu dòng, điền số/ký tự theo lựa chọn
       + Chỉnh sửa nhẹ UI
-
+       - Tìm kiếm và thay thế (Đã chuẩn hóa để tìm kiếm được với các từ có dấu câu lệch nhau)
 
 Bug cần fix:
       - Nhập sai mk đang bug (đã fix)
