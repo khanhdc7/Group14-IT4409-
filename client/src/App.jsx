@@ -68,6 +68,65 @@ async function decryptData(blob, aesKey) {
   return new Uint8Array(decrypted);
 }
 
+// Chuyển đổi cấu trúc JSON của TipTap sang Markdown giữ nguyên định dạng
+function serializeToMarkdown(node) {
+  if (!node) return '';
+
+  if (node.type === 'text') {
+    let text = node.text || '';
+    if (node.marks && node.marks.length > 0) {
+      const hasCode = node.marks.some(m => m.type === 'code');
+      if (hasCode) text = `\`${text}\``;
+      for (const mark of node.marks) {
+        if (mark.type === 'bold') text = `**${text}**`;
+        else if (mark.type === 'italic') text = `*${text}*`;
+        else if (mark.type === 'strike') text = `~~${text}~~`;
+        else if (mark.type === 'underline') text = `<u>${text}</u>`;
+      }
+    }
+    return text;
+  }
+
+  if (node.type === 'hardBreak') return '  \n';
+
+  const children = node.content || [];
+
+  switch (node.type) {
+    case 'doc':
+      return children.map(serializeToMarkdown).join('\n\n').trim();
+    case 'paragraph':
+      return children.map(serializeToMarkdown).join('');
+    case 'heading': {
+      const level = node.attrs?.level || 1;
+      return `${'#'.repeat(level)} ${children.map(serializeToMarkdown).join('')}`;
+    }
+    case 'blockquote': {
+      const inner = children.map(serializeToMarkdown).join('\n\n');
+      return inner
+        .split('\n')
+        .map(line => `> ${line}`)
+        .join('\n');
+    }
+    case 'codeBlock': {
+      const lang = node.attrs?.language || '';
+      const rawCode = children.map(c => c.text || '').join('');
+      return `\`\`\`${lang}\n${rawCode}\n\`\`\``;
+    }
+    case 'bulletList':
+      return children.map(item => `- ${serializeToMarkdown(item)}`).join('\n');
+    case 'orderedList':
+      return children
+        .map((item, idx) => `${(node.attrs?.start || 1) + idx}. ${serializeToMarkdown(item)}`)
+        .join('\n');
+    case 'listItem':
+      return children.map(serializeToMarkdown).join('\n  ');
+    case 'horizontalRule':
+      return '---';
+    default:
+      return children.map(serializeToMarkdown).join('');
+  }
+}
+
 // ==========================================
 // 2. THANH CÔNG CỤ SOẠN THẢO (Rich Text Toolbar)
 // ==========================================
@@ -538,8 +597,7 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest, 
     }
 
     const handleTitleObserve = () => {
-      const val = yTitle.toString();
-      setTitle(prev => (val && val !== prev ? val : prev));
+      setTitle(yTitle.toString());
     };
     yTitle.observe(handleTitleObserve);
 
@@ -580,33 +638,39 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest, 
       else setSyncStatus('Đang kết nối lại...');
     });
 
-    // TẢI VỀ & GIẢI MÃ
+    // TẢI VỀ & GIẢI MÃ KHI ĐỒNG BỘ MẠNG
     p.on('sync', async (isSynced) => {
       if (!isSynced) return;
 
-      if (isCreator && !hasPushedInitial.current) {
-        const currentState = Y.encodeStateAsUpdate(doc);
-        const encrypted = await encryptData(currentState, aesKey);
-        sharedArray.push([encrypted]);
-        hasPushedInitial.current = true;
+      const allEncrypted = sharedArray.toArray();
+
+      // Nếu trên server đã có dữ liệu (cả người xem mới vào lẫn Chủ phòng bấm F5 tải lại trang)
+      if (allEncrypted.length > 0) {
+        isApplyingRemote = true;
+        try {
+          const decryptedUpdates = await Promise.all(
+            allEncrypted.map(blob => decryptData(blob, aesKey))
+          );
+          const merged = Y.mergeUpdates(decryptedUpdates);
+          Y.applyUpdate(doc, merged, 'remote');
+          hasPushedInitial.current = true;
+        } catch (e) {
+          console.error("Lỗi giải mã lịch sử:", e);
+          setDecryptError(true);
+          setSyncStatus('Lỗi mật khẩu!');
+        } finally {
+          isApplyingRemote = false;
+        }
       } 
-      else if (!isCreator) {
-        const allEncrypted = sharedArray.toArray();
-        if (allEncrypted.length > 0) {
-          isApplyingRemote = true;
-          try {
-            const decryptedUpdates = await Promise.all(
-              allEncrypted.map(blob => decryptData(blob, aesKey))
-            );
-            const merged = Y.mergeUpdates(decryptedUpdates);
-            Y.applyUpdate(doc, merged);
-          } catch (e) {
-            console.error("Lỗi giải mã lịch sử:", e);
-            setDecryptError(true);
-            setSyncStatus('Lỗi mật khẩu!');
-          } finally {
-            isApplyingRemote = false;
-          }
+      // Nếu phòng mới tinh chưa có dữ liệu trên server -> Chủ phòng đẩy bản nháp khởi tạo lên
+      else if (isCreator && !hasPushedInitial.current) {
+        try {
+          const currentState = Y.encodeStateAsUpdate(doc);
+          const encrypted = await encryptData(currentState, aesKey);
+          sharedArray.push([encrypted]);
+          hasPushedInitial.current = true;
+        } catch (e) {
+          console.error("Lỗi mã hóa trạng thái khởi tạo:", e);
         }
       }
     });
@@ -621,7 +685,7 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest, 
             try {
               const decrypted = await decryptData(blob, aesKey);
               isApplyingRemote = true;
-              Y.applyUpdate(doc, decrypted);
+              Y.applyUpdate(doc, decrypted, 'remote');
             } catch(e) {
               console.error("Lỗi giải mã cập nhật từ mạng:", e);
             } finally {
@@ -654,8 +718,8 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest, 
     };
 
     // BẮT THAO TÁC GÕ TẠI LOCAL & ĐẨY LÊN MẠNG
-    const handleLocalUpdate = async (update) => {
-      if (isApplyingRemote || decryptError) return;
+    const handleLocalUpdate = async (update, origin) => {
+      if (origin === 'remote' || isApplyingRemote || decryptError) return;
 
       // Bảo vệ: Nếu là người xem và chủ phòng đang khóa quyền sửa, chặn không gửi update lên mạng
       const docConfig = doc.getMap('docConfig');
@@ -730,8 +794,10 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest, 
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 800px; margin: 40px auto; padding: 0 20px; line-height: 1.6; color: #1f2937; }
     h1 { border-bottom: 2px solid #e5e7eb; padding-bottom: 8px; }
-    blockquote { border-left: 4px solid #3b82f6; padding-left: 12px; color: #4b5563; }
+    blockquote { border-left: 4px solid #3b82f6; padding-left: 12px; color: #4b5563; font-style: italic; }
+    code { background: #f1f5f9; color: #0f172a; padding: 2px 5px; border-radius: 4px; font-family: monospace; }
     pre { background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 6px; overflow-x: auto; }
+    pre code { background: transparent; color: inherit; padding: 0; }
   </style>
 </head>
 <body>
@@ -741,7 +807,8 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest, 
 </html>`;
       mimeType = 'text/html';
     } else if (format === 'md') {
-      content = `# ${currentTitle}\n\n${editor.getText()}`;
+      const markdownBody = serializeToMarkdown(editor.getJSON());
+      content = `# ${currentTitle}\n\n${markdownBody}\n`;
       mimeType = 'text/markdown';
       filename = `${currentTitle}.md`;
     } else {
@@ -767,7 +834,7 @@ function Workspace({ doc, viewState, roomId, aesKey, isCreator, onShareRequest, 
   };
 
   return (
-    <div className="min-h-screen bg-gray-50 flex flex-col font-sans">
+    <div className="min-h-screen bg-gray-50 flex flex-col font-sans text-left">
       {/* Top Header */}
       <header className="bg-white border-b border-gray-200 px-6 py-3 flex items-center justify-between sticky top-0 z-10 shadow-xs">
         <div className="flex items-center gap-3">
