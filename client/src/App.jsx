@@ -1135,6 +1135,70 @@ async function decryptData(blob, aesKey) {
   return new Uint8Array(decrypted);
 }
 
+// Chuyển đổi cấu trúc JSON của TipTap sang Markdown giữ nguyên định dạng
+function serializeToMarkdown(node) {
+  if (!node) return '';
+
+  if (node.type === 'text') {
+    let text = node.text || '';
+    if (node.marks && node.marks.length > 0) {
+      const hasCode = node.marks.some((m) => m.type === 'code');
+      if (hasCode) text = `\`${text}\``;
+      for (const mark of node.marks) {
+        if (mark.type === 'bold') text = `**${text}**`;
+        else if (mark.type === 'italic') text = `*${text}*`;
+        else if (mark.type === 'strike') text = `~~${text}~~`;
+        else if (mark.type === 'underline') text = `<u>${text}</u>`;
+      }
+    }
+    return text;
+  }
+
+  if (node.type === 'hardBreak') return '  \n';
+  if (node.type === 'image') {
+    const alt = node.attrs?.alt || 'image';
+    const src = node.attrs?.src || '';
+    return src ? `![${alt}](${src})` : '';
+  }
+
+  const children = node.content || [];
+
+  switch (node.type) {
+    case 'doc':
+      return children.map(serializeToMarkdown).join('\n\n').trim();
+    case 'paragraph':
+      return children.map(serializeToMarkdown).join('');
+    case 'heading': {
+      const level = node.attrs?.level || 1;
+      return `${'#'.repeat(level)} ${children.map(serializeToMarkdown).join('')}`;
+    }
+    case 'blockquote': {
+      const inner = children.map(serializeToMarkdown).join('\n\n');
+      return inner
+        .split('\n')
+        .map((line) => `> ${line}`)
+        .join('\n');
+    }
+    case 'codeBlock': {
+      const lang = node.attrs?.language || '';
+      const rawCode = children.map((c) => c.text || '').join('');
+      return `\`\`\`${lang}\n${rawCode}\n\`\`\``;
+    }
+    case 'bulletList':
+      return children.map((item) => `- ${serializeToMarkdown(item)}`).join('\n');
+    case 'orderedList':
+      return children
+        .map((item, idx) => `${(node.attrs?.start || 1) + idx}. ${serializeToMarkdown(item)}`)
+        .join('\n');
+    case 'listItem':
+      return children.map(serializeToMarkdown).join('\n  ');
+    case 'horizontalRule':
+      return '---';
+    default:
+      return children.map(serializeToMarkdown).join('');
+  }
+}
+
 const COLORS = ['#2563eb', '#7c3aed', '#db2777', '#ea580c', '#16a34a', '#0891b2', '#d97706'];
 const getRandomColor = () => COLORS[Math.floor(Math.random() * COLORS.length)];
 
@@ -3190,8 +3254,10 @@ function Workspace({
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; max-width: 800px; margin: 40px auto; padding: 0 20px; line-height: 1.6; color: #1f2937; }
     h1 { border-bottom: 2px solid #e5e7eb; padding-bottom: 8px; }
-    blockquote { border-left: 4px solid #3b82f6; padding-left: 12px; color: #4b5563; }
+    blockquote { border-left: 4px solid #3b82f6; padding-left: 12px; color: #4b5563; font-style: italic; }
+    code { background: #f1f5f9; color: #0f172a; padding: 2px 5px; border-radius: 4px; font-family: monospace; }
     pre { background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 6px; overflow-x: auto; }
+    pre code { background: transparent; color: inherit; padding: 0; }
   </style>
 </head>
 <body>
@@ -3201,7 +3267,8 @@ function Workspace({
 </html>`;
       mimeType = 'text/html';
     } else if (format === 'md') {
-      content = `# ${currentTitle}\n\n${editor.getText()}`;
+      const markdownBody = serializeToMarkdown(editor.getJSON());
+      content = `# ${currentTitle}\n\n${markdownBody}\n`;
       mimeType = 'text/markdown';
       filename = `${currentTitle}.md`;
     } else {

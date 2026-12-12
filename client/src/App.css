@@ -275,6 +275,14 @@
   font-family: monospace;
 }
 
+.tiptap pre code {
+  background-color: transparent;
+  color: inherit;
+  padding: 0;
+  border-radius: 0;
+  font-size: inherit;
+}
+
 /* ==========================================
  * Chế độ chỉ đọc (Read-only Mode)
  * ========================================== */
