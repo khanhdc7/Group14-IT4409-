@@ -875,19 +875,19 @@ async function deriveAESKey(password, roomId, extractable = false) {
   );
 }
 
-async function saveCreatorKeyToSession(roomId, aesKey) {
+async function saveCreatorKeyToStorage(roomId, aesKey) {
   if (!roomId || !aesKey) return;
   try {
     const jwk = await crypto.subtle.exportKey('jwk', aesKey);
-    sessionStorage.setItem(CREATOR_KEY_PREFIX + roomId, JSON.stringify(jwk));
+    localStorage.setItem(CREATOR_KEY_PREFIX + roomId, JSON.stringify(jwk));
   } catch (err) {
-    console.error('Không thể lưu khóa phiên chủ phòng:', err);
+    console.error('Không thể lưu khóa chủ phòng:', err);
   }
 }
 
-async function loadCreatorKeyFromSession(roomId) {
+async function loadCreatorKeyFromStorage(roomId) {
   if (!roomId) return null;
-  const raw = sessionStorage.getItem(CREATOR_KEY_PREFIX + roomId);
+  const raw = localStorage.getItem(CREATOR_KEY_PREFIX + roomId);
   if (!raw) return null;
   const jwk = JSON.parse(raw);
   return await crypto.subtle.importKey(
@@ -901,9 +901,9 @@ async function loadCreatorKeyFromSession(roomId) {
 
 function clearCreatorSession(roomId, removeCreatorFlag = true) {
   if (!roomId) return;
-  sessionStorage.removeItem(CREATOR_KEY_PREFIX + roomId);
+  localStorage.removeItem(CREATOR_KEY_PREFIX + roomId);
   if (removeCreatorFlag) {
-    sessionStorage.removeItem(CREATOR_FLAG_PREFIX + roomId);
+    localStorage.removeItem(CREATOR_FLAG_PREFIX + roomId);
   }
 }
 
@@ -1037,15 +1037,19 @@ function getInitialAppState() {
   const initialRoomId = urlParams.get('room');
   const initialReadOnly =
     urlParams.get('mode') === 'readonly' || urlParams.get('mode') === 'view';
+  const isGuestInvite =
+    urlParams.get('join') === '1' || urlParams.get('role') === 'guest';
   const savedDocs = loadHostDocs();
 
   if (initialRoomId) {
-    const isStoredCreator =
-      sessionStorage.getItem(CREATOR_FLAG_PREFIX + initialRoomId) === 'true';
-    const hasCreatorKey = Boolean(
-      sessionStorage.getItem(CREATOR_KEY_PREFIX + initialRoomId)
-    );
     const matchedDoc = savedDocs.find((d) => d.roomId === initialRoomId);
+    const isStoredCreator =
+      !isGuestInvite &&
+      (localStorage.getItem(CREATOR_FLAG_PREFIX + initialRoomId) === 'true' ||
+        Boolean(matchedDoc));
+    const hasCreatorKey =
+      isStoredCreator &&
+      Boolean(localStorage.getItem(CREATOR_KEY_PREFIX + initialRoomId));
     return {
       initialDoc: new Y.Doc(),
       initialRoomId,
@@ -1062,9 +1066,9 @@ function getInitialAppState() {
     .filter((d) => d.type === 'LOCAL')
     .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 
-  const sessionLocalId = sessionStorage.getItem(ACTIVE_LOCAL_DOC_KEY);
+  const savedLocalId = localStorage.getItem(ACTIVE_LOCAL_DOC_KEY);
   const resumedDoc =
-    (sessionLocalId && localDocs.find((d) => d.id === sessionLocalId)) ||
+    (savedLocalId && localDocs.find((d) => d.id === savedLocalId)) ||
     localDocs[0] ||
     null;
 
@@ -2939,6 +2943,8 @@ function Workspace({
       setProvider(null);
       setOnlineUsers([]);
       setDecryptError(false);
+      setIsLocalReadOnly(false);
+      setIsLockedForViewers(false);
       setSyncStatus('Lưu cục bộ (Ngoại tuyến)');
       hasPushedInitial.current = false;
     }
@@ -2956,7 +2962,8 @@ function Workspace({
     let isApplyingRemote = false;
     let isCleanedUp = false;
 
-    const p = new WebsocketProvider('ws://localhost:1234', roomId, sharedDoc);
+    const wsServerUrl = import.meta.env.VITE_WS_URL || 'ws://localhost:1234';
+    const p = new WebsocketProvider(wsServerUrl, roomId, sharedDoc);
     networkDocRef.current = sharedDoc;
     sharedArrayRef.current = sharedArray;
     roomMetaRef.current = roomMeta;
@@ -2985,13 +2992,17 @@ function Workspace({
     handleAwarenessChange();
 
     // Lắng nghe sự kiện chủ phòng đóng phòng qua roomMeta
-    const handleMetaChange = () => {
-      if (roomMeta.get('closed') === true && !isCreator) {
+    const handleMetaChange = (event) => {
+      if (event.transaction.local || isCleanedUp) return;
+      if (roomMeta.get('closed') === true) {
+        if (isCreator) {
+          clearCreatorSession(roomId, true);
+        }
         onShowToast(
-          `Chủ phòng đã huỷ chia sẻ phòng "${roomId}". Bạn đã được chuyển về bản nháp trống.`,
+          `Chủ phòng đã huỷ chia sẻ phòng "${roomId}". Bạn đã được chuyển về phòng trống.`,
           'warning'
         );
-        onStopShare(true);
+        onStopShare(true, isCreator ? roomId : null);
       }
     };
     roomMeta.observe(handleMetaChange);
@@ -3131,8 +3142,15 @@ function Workspace({
   }, [viewState, roomId, aesKey, isCreator, doc, currentUser, onStopShare, onShowToast]);
 
   // Xử lý ngắt kết nối / Hủy chia sẻ
+  const isClosingRoomRef = useRef(false);
   const handleDisconnectRoom = () => {
+    if (isClosingRoomRef.current) return;
+
     if (isCreator && !decryptError && networkDocRef.current && sharedArrayRef.current && roomMetaRef.current) {
+      if (!window.confirm('Huỷ chia sẻ sẽ ngắt kết nối tất cả mọi người khác khỏi phòng này (bạn vẫn giữ lại bản nháp). Tiếp tục?')) {
+        return;
+      }
+      isClosingRoomRef.current = true;
       networkDocRef.current.transact(() => {
         roomMetaRef.current.set('closed', true);
         sharedArrayRef.current.delete(0, sharedArrayRef.current.length);
@@ -3140,9 +3158,10 @@ function Workspace({
       clearCreatorSession(roomId, true);
 
       setTimeout(() => {
+        isClosingRoomRef.current = false;
         onShowToast('Đã huỷ chia sẻ phòng và xóa dữ liệu trên máy chủ.', 'info');
         onStopShare(false);
-      }, 150);
+      }, 350);
     } else {
       if (isCreator) {
         clearCreatorSession(roomId, false);
@@ -3202,7 +3221,13 @@ function Workspace({
   };
 
   const handleCopyLink = () => {
-    navigator.clipboard.writeText(window.location.href);
+    const inviteUrl = new URL(window.location.origin + window.location.pathname);
+    inviteUrl.searchParams.set('room', roomId);
+    inviteUrl.searchParams.set('join', '1');
+    if (isLocalReadOnly) {
+      inviteUrl.searchParams.set('mode', 'readonly');
+    }
+    navigator.clipboard.writeText(inviteUrl.toString());
     setIsCopied(true);
     setTimeout(() => setIsCopied(false), 2000);
   };
@@ -3573,7 +3598,7 @@ export default function App() {
       saveHostDocs(bootState.initialHostDocs);
     }
     if (bootState.initialViewState === 'LOCAL' && bootState.initialActiveDocId) {
-      sessionStorage.setItem(ACTIVE_LOCAL_DOC_KEY, bootState.initialActiveDocId);
+      localStorage.setItem(ACTIVE_LOCAL_DOC_KEY, bootState.initialActiveDocId);
     }
   }, [bootState]);
 
@@ -3634,7 +3659,7 @@ export default function App() {
         activeDocIdRef.current = resolvedId;
         setActiveDocId(resolvedId);
         if (currentViewState === 'LOCAL') {
-          sessionStorage.setItem(ACTIVE_LOCAL_DOC_KEY, resolvedId);
+          localStorage.setItem(ACTIVE_LOCAL_DOC_KEY, resolvedId);
         }
         const newItem = {
           id: resolvedId,
@@ -3697,7 +3722,7 @@ export default function App() {
     let isCancelled = false;
     (async () => {
       try {
-        const restoredKey = await loadCreatorKeyFromSession(roomId);
+        const restoredKey = await loadCreatorKeyFromStorage(roomId);
         if (isCancelled) return;
         if (restoredKey) {
           setAesKey(restoredKey);
@@ -3745,7 +3770,7 @@ export default function App() {
 
     activeDocIdRef.current = newId;
     setActiveDocId(newId);
-    sessionStorage.setItem(ACTIVE_LOCAL_DOC_KEY, newId);
+    localStorage.setItem(ACTIVE_LOCAL_DOC_KEY, newId);
 
     setDoc((prevDoc) => {
       prevDoc.destroy();
@@ -3791,7 +3816,7 @@ export default function App() {
 
         activeDocIdRef.current = item.id;
         setActiveDocId(item.id);
-        sessionStorage.setItem(ACTIVE_LOCAL_DOC_KEY, item.id);
+        localStorage.setItem(ACTIVE_LOCAL_DOC_KEY, item.id);
 
         setDoc((prevDoc) => {
           prevDoc.destroy();
@@ -3813,9 +3838,9 @@ export default function App() {
         setIsDocsDrawerOpen(false);
 
         try {
-          const savedKey = await loadCreatorKeyFromSession(targetRoomId);
+          const savedKey = await loadCreatorKeyFromStorage(targetRoomId);
           if (savedKey) {
-            sessionStorage.setItem(CREATOR_FLAG_PREFIX + targetRoomId, 'true');
+            localStorage.setItem(CREATOR_FLAG_PREFIX + targetRoomId, 'true');
             activeDocIdRef.current = item.id;
             setActiveDocId(item.id);
             setDoc((prevDoc) => {
@@ -3830,12 +3855,12 @@ export default function App() {
             return;
           }
         } catch (err) {
-          console.error('Lỗi nạp khóa phòng từ phiên:', err);
+          console.error('Lỗi nạp khóa phòng từ bộ nhớ:', err);
           clearCreatorSession(targetRoomId, false);
         }
 
-        // Phiên trình duyệt mới chưa có khóa trong sessionStorage -> yêu cầu nhập mật khẩu nhưng vẫn giữ quyền chủ phòng
-        sessionStorage.setItem(CREATOR_FLAG_PREFIX + targetRoomId, 'true');
+        // Chưa có khóa lưu trong localStorage -> yêu cầu nhập mật khẩu nhưng vẫn giữ quyền chủ phòng
+        localStorage.setItem(CREATOR_FLAG_PREFIX + targetRoomId, 'true');
         activeDocIdRef.current = item.id;
         setActiveDocId(item.id);
         setDoc((prevDoc) => {
@@ -3883,7 +3908,7 @@ export default function App() {
           loadDraftStateIntoDoc(fallbackLocalDoc.id, nextDoc);
           activeDocIdRef.current = fallbackLocalDoc.id;
           setActiveDocId(fallbackLocalDoc.id);
-          sessionStorage.setItem(ACTIVE_LOCAL_DOC_KEY, fallbackLocalDoc.id);
+          localStorage.setItem(ACTIVE_LOCAL_DOC_KEY, fallbackLocalDoc.id);
           setDoc((prevDoc) => {
             prevDoc.destroy();
             return nextDoc;
@@ -3891,7 +3916,7 @@ export default function App() {
         } else {
           activeDocIdRef.current = null;
           setActiveDocId(null);
-          sessionStorage.removeItem(ACTIVE_LOCAL_DOC_KEY);
+          localStorage.removeItem(ACTIVE_LOCAL_DOC_KEY);
           setDoc((prevDoc) => {
             prevDoc.destroy();
             return new Y.Doc();
@@ -3918,8 +3943,8 @@ export default function App() {
     const newRoomId = crypto.randomUUID().split('-')[0];
     const key = await deriveAESKey(password, newRoomId, true);
 
-    sessionStorage.setItem(CREATOR_FLAG_PREFIX + newRoomId, 'true');
-    await saveCreatorKeyToSession(newRoomId, key);
+    localStorage.setItem(CREATOR_FLAG_PREFIX + newRoomId, 'true');
+    await saveCreatorKeyToStorage(newRoomId, key);
 
     const currentTitle = doc.getText('title').toString().trim() || 'Văn bản không tiêu đề';
     const currentPreview = extractDocPreview(doc);
@@ -3929,7 +3954,7 @@ export default function App() {
 
     // Chuyển mục bản nháp hiện tại sang trạng thái Đang chia sẻ và dọn bản lưu plaintext cục bộ
     deleteDraftState(targetId);
-    sessionStorage.removeItem(ACTIVE_LOCAL_DOC_KEY);
+    localStorage.removeItem(ACTIVE_LOCAL_DOC_KEY);
     activeDocIdRef.current = targetId;
     setActiveDocId(targetId);
 
@@ -3961,19 +3986,15 @@ export default function App() {
   };
 
   const handleJoinByCode = async (targetRoomId, password) => {
-    const wasCreator = sessionStorage.getItem(CREATOR_FLAG_PREFIX + targetRoomId) === 'true';
-    const key = await deriveAESKey(password, targetRoomId, wasCreator);
-    if (wasCreator) {
-      await saveCreatorKeyToSession(targetRoomId, key);
-    }
+    // Tham gia bằng mã phòng luôn vào với vai trò Người cộng tác (Chủ phòng mở lại phòng của mình từ "Văn bản của tôi")
+    const key = await deriveAESKey(password, targetRoomId, false);
 
     if (viewStateRef.current === 'LOCAL' && isCreatorRef.current && activeDocIdRef.current) {
       persistDocSnapshot(docRef.current, 'LOCAL', null, true);
     }
 
-    const matchedDoc = wasCreator ? hostDocs.find((d) => d.roomId === targetRoomId) : null;
-    activeDocIdRef.current = matchedDoc ? matchedDoc.id : null;
-    setActiveDocId(matchedDoc ? matchedDoc.id : null);
+    activeDocIdRef.current = null;
+    setActiveDocId(null);
 
     setDoc((prevDoc) => {
       prevDoc.destroy();
@@ -3981,19 +4002,26 @@ export default function App() {
     });
     setRoomId(targetRoomId);
     setAesKey(key);
-    setIsCreator(wasCreator);
+    setIsCreator(false);
     setViewState('SHARED');
     setIsJoinModalOpen(false);
 
-    window.history.pushState({}, '', `?room=${targetRoomId}`);
-    showToast(`Đã kết nối vào phòng "${targetRoomId}"!`, 'info');
+    window.history.pushState({}, '', `?room=${targetRoomId}&join=1`);
+    showToast(`Đã kết nối vào phòng "${targetRoomId}" với vai trò người cộng tác!`, 'info');
   };
 
   const handleUnlockJoin = async (password) => {
-    const wasCreator = sessionStorage.getItem(CREATOR_FLAG_PREFIX + roomId) === 'true';
+    const currentParams = new URLSearchParams(window.location.search);
+    const isGuestInvite =
+      currentParams.get('join') === '1' || currentParams.get('role') === 'guest';
+    const wasCreator =
+      !isGuestInvite &&
+      (localStorage.getItem(CREATOR_FLAG_PREFIX + roomId) === 'true' ||
+        hostDocsRef.current.some((d) => d.roomId === roomId));
     const key = await deriveAESKey(password, roomId, wasCreator);
     if (wasCreator) {
-      await saveCreatorKeyToSession(roomId, key);
+      localStorage.setItem(CREATOR_FLAG_PREFIX + roomId, 'true');
+      await saveCreatorKeyToStorage(roomId, key);
     }
     const matchedDoc = wasCreator ? hostDocs.find((d) => d.roomId === roomId) : null;
     activeDocIdRef.current = matchedDoc ? matchedDoc.id : null;
@@ -4017,7 +4045,7 @@ export default function App() {
         }
         activeDocIdRef.current = null;
         setActiveDocId(null);
-        sessionStorage.removeItem(ACTIVE_LOCAL_DOC_KEY);
+        localStorage.removeItem(ACTIVE_LOCAL_DOC_KEY);
         setDoc((prevDoc) => {
           prevDoc.destroy();
           return new Y.Doc();
@@ -4037,7 +4065,7 @@ export default function App() {
         const resolvedId = idx !== -1 ? prevDocs[idx].id : activeDocIdRef.current || crypto.randomUUID();
         activeDocIdRef.current = resolvedId;
         setActiveDocId(resolvedId);
-        sessionStorage.setItem(ACTIVE_LOCAL_DOC_KEY, resolvedId);
+        localStorage.setItem(ACTIVE_LOCAL_DOC_KEY, resolvedId);
         saveDraftState(resolvedId, currentDoc);
 
         const updatedItem = {
