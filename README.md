@@ -35,7 +35,7 @@ Chức năng hiện tại:
       - Hiển thị được vùng bôi đen
       - Tự out phòng khi chủ phòng huỷ phòng
       + Thay đổi màu chữ, cỡ chữ
-      + Đồng bộ tiêu đề (title)
+      + Đồng bộ tiêu đề
       + Cho phép xuất văn bản dưới 3 định dạng: .html, .txt, .md
       + Thêm các chức năng sau vào thanh công cụ: Undo, Redo, Strikethrough, Code Block, Underline
       - Thêm hình ảnh
