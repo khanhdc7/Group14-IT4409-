@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import {
   Shield,
   ShieldAlert,
@@ -14,7 +15,7 @@ import {
   Plus,
   FolderOpen,
   History,
-  MessageSquare,
+  Trash2,
 } from 'lucide-react';
 
 // ==========================================
@@ -36,48 +37,105 @@ export default function WorkspaceHeader({
   isHistoryOpen,
   historyRecordsCount,
   isExportOpen,
-  isChatOpen,
-  unreadChatCount,
   isCopied,
   isRoomIdCopied,
   onOpenDocsDrawer,
   onTitleChange,
   onCreateNewDoc,
+  onDeleteCurrentDoc,
   onRenameUser,
   onToggleHistory,
   onToggleExport,
   onExport,
   onJoinRequest,
   onShareRequest,
-  onToggleChat,
   onCopyRoomId,
   onCopyLink,
   onDisconnectRoom,
 }) {
   const isShared = viewState === 'SHARED';
+  const [isAppMenuOpen, setIsAppMenuOpen] = useState(false);
 
   return (
     <header className="bg-white border-b border-gray-200 px-3 sm:px-5 py-2 flex flex-wrap lg:flex-nowrap items-center justify-between gap-2 relative z-20 shrink-0 shadow-xs">
       <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
-        <div className="w-9 h-9 bg-gray-900 rounded-lg flex items-center justify-center text-white shrink-0 shadow-xs">
-          <FileEdit className="w-4 h-4" />
-        </div>
-        {isCreator && onOpenDocsDrawer && (
+        {/* Logo kiêm menu dropdown: Văn bản của tôi / Tạo văn bản mới / Xóa văn bản này */}
+        <div className="relative shrink-0">
           <button
             type="button"
-            onClick={onOpenDocsDrawer}
-            className="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-lg font-semibold text-xs border border-blue-200 shadow-xs transition-all flex items-center gap-1.5 shrink-0 whitespace-nowrap"
-            title="Mở danh sách bản nháp & trang văn bản bạn đã tạo"
+            onClick={() => setIsAppMenuOpen((prev) => !prev)}
+            className="h-9 px-2.5 bg-gray-900 hover:bg-gray-800 rounded-lg flex items-center justify-center gap-1 text-white shrink-0 shadow-xs transition-colors"
+            title="Menu quản lý văn bản (Văn bản của tôi, Tạo mới, Xóa văn bản)"
+            aria-label="Menu quản lý văn bản"
           >
-            <FolderOpen className="w-4 h-4 shrink-0" />
-            <span className={isShared ? 'hidden 2xl:inline' : 'hidden lg:inline'}>
-              Văn bản của tôi
-            </span>
-            <span className="bg-blue-600 text-white text-[10px] font-bold px-1.5 py-0.5 rounded-full leading-none">
-              {hostDocsCount}
-            </span>
+            <FileEdit className="w-4 h-4 shrink-0" />
+            <ChevronDown
+              className={`w-3.5 h-3.5 text-gray-300 transition-transform ${
+                isAppMenuOpen ? 'rotate-180' : ''
+              }`}
+            />
           </button>
-        )}
+
+          {isAppMenuOpen && (
+            <>
+              <div className="fixed inset-0 z-20" onClick={() => setIsAppMenuOpen(false)} />
+              <div className="absolute left-0 mt-2 w-60 bg-white rounded-xl shadow-xl border border-gray-100 py-1.5 z-30">
+                <div className="px-3 py-1 text-[11px] font-semibold text-gray-400 uppercase tracking-wider">
+                  Quản lý văn bản
+                </div>
+
+                {isCreator && onOpenDocsDrawer && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsAppMenuOpen(false);
+                      onOpenDocsDrawer();
+                    }}
+                    className="w-full text-left px-3 py-2 text-sm text-gray-700 hover:bg-blue-50 hover:text-blue-700 transition-colors flex items-center justify-between gap-2"
+                  >
+                    <span className="flex items-center gap-2 font-medium">
+                      <FolderOpen className="w-4 h-4 text-blue-600 shrink-0" />
+                      <span>Văn bản của tôi</span>
+                    </span>
+                    <span className="bg-blue-100 text-blue-700 text-[11px] font-bold px-2 py-0.5 rounded-full">
+                      {hostDocsCount}
+                    </span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsAppMenuOpen(false);
+                    onCreateNewDoc?.();
+                  }}
+                  className="w-full text-left px-3 py-2 text-sm text-gray-700 hover:bg-gray-50 hover:text-gray-900 transition-colors flex items-center gap-2 font-medium"
+                >
+                  <Plus className="w-4 h-4 text-gray-600 shrink-0" />
+                  <span>Tạo văn bản mới</span>
+                </button>
+
+                {isCreator && onDeleteCurrentDoc && (
+                  <>
+                    <div className="my-1 border-t border-gray-100" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsAppMenuOpen(false);
+                        onDeleteCurrentDoc();
+                      }}
+                      className="w-full text-left px-3 py-2 text-sm text-red-600 hover:bg-red-50 transition-colors flex items-center gap-2 font-medium"
+                    >
+                      <Trash2 className="w-4 h-4 shrink-0" />
+                      <span>Xóa văn bản này</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
             <input
@@ -89,9 +147,9 @@ export default function WorkspaceHeader({
               className={`text-base sm:text-lg font-bold text-gray-900 leading-tight bg-transparent border-b border-transparent ${
                 effectiveReadOnly
                   ? 'cursor-default'
-                  : 'hover:border-gray-300 focus:border-blue-500 focus:outline-hidden'
+                  : 'hover:border-gray-300 focus:border-blue-500 focus:outline-none'
               } transition-all px-1 py-0.5 rounded ${
-                isShared ? 'w-32 sm:w-44 xl:w-52' : 'w-40 sm:w-60'
+                isShared ? 'w-36 sm:w-48 xl:w-56' : 'w-44 sm:w-64'
               } truncate`}
               title={
                 effectiveReadOnly
@@ -99,17 +157,6 @@ export default function WorkspaceHeader({
                   : 'Nhấp để sửa tiêu đề văn bản (tự động đồng bộ E2EE)'
               }
             />
-            <button
-              type="button"
-              onClick={onCreateNewDoc}
-              className="px-2 py-1 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg font-medium text-xs border border-gray-200 shadow-xs transition-all flex items-center gap-1 shrink-0 whitespace-nowrap"
-              title="Tạo văn bản mới và tự động lưu vào danh sách"
-            >
-              <Plus className="w-3.5 h-3.5 text-gray-600 shrink-0" />
-              <span className={isShared ? 'hidden 2xl:inline' : 'hidden sm:inline'}>
-                Tạo mới
-              </span>
-            </button>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-medium mt-0.5 px-1">
             {viewState === 'LOCAL' ? (
@@ -170,7 +217,7 @@ export default function WorkspaceHeader({
             </div>
 
             <div className="flex -space-x-1.5 overflow-hidden shrink-0">
-              {onlineUsers.map((u) => (
+              {onlineUsers.slice(0, 3).map((u) => (
                 <span
                   key={u.clientId}
                   title={u.name}
@@ -180,6 +227,17 @@ export default function WorkspaceHeader({
                   {u.name ? u.name.charAt(0).toUpperCase() : 'U'}
                 </span>
               ))}
+              {onlineUsers.length > 3 && (
+                <span
+                  title={onlineUsers
+                    .slice(3)
+                    .map((u) => u.name)
+                    .join(', ')}
+                  className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-gray-200 text-gray-700 text-[10px] font-bold ring-2 ring-white shadow-xs shrink-0"
+                >
+                  +{onlineUsers.length - 3}
+                </span>
+              )}
             </div>
 
             <button
@@ -290,24 +348,6 @@ export default function WorkspaceHeader({
           </div>
         ) : (
           <div className="flex items-center gap-1 bg-gray-100 rounded-lg p-1 border border-gray-200 shrink-0">
-            <button
-              type="button"
-              onClick={onToggleChat}
-              className={`relative px-2 py-1 rounded-md font-medium text-xs shadow-xs transition-all border flex items-center gap-1 whitespace-nowrap ${
-                isChatOpen
-                  ? 'bg-blue-600 text-white border-blue-600'
-                  : 'bg-white hover:bg-gray-50 text-gray-700 border-gray-200'
-              }`}
-              title="Mở khung chat phòng mã hóa E2EE"
-            >
-              <MessageSquare className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden sm:inline">Chat</span>
-              {!isChatOpen && unreadChatCount > 0 && (
-                <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 bg-red-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center shadow-xs">
-                  {unreadChatCount > 9 ? '9+' : unreadChatCount}
-                </span>
-              )}
-            </button>
             <button
               onClick={onCopyRoomId}
               className="text-xs text-gray-600 font-mono px-1.5 py-1 hover:bg-white rounded transition-colors flex items-center gap-1 whitespace-nowrap"

@@ -3,7 +3,7 @@ import { useEditor, EditorContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Collaboration from '@tiptap/extension-collaboration';
 import CollaborationCursor from '@tiptap/extension-collaboration-cursor';
-import { ShieldAlert } from 'lucide-react';
+import { ShieldAlert, MessageSquare } from 'lucide-react';
 
 import {
   Underline,
@@ -42,6 +42,7 @@ export default function Workspace({
   hostDocsCount = 0,
   onOpenDocsDrawer,
   onCreateNewDoc,
+  onDeleteCurrentDoc,
   onShareRequest,
   onJoinRequest,
   onStopShare,
@@ -55,6 +56,7 @@ export default function Workspace({
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isChatOpen, setIsChatOpen] = useState(false);
   const [chatMessages, setChatMessages] = useState([]);
+  const [chatUserProfiles, setChatUserProfiles] = useState({});
   const [unreadChatCount, setUnreadChatCount] = useState(0);
   const isChatOpenRef = useRef(false);
   isChatOpenRef.current = isChatOpen;
@@ -100,6 +102,7 @@ export default function Workspace({
     syncStatus,
     onlineUsers,
     disconnectRoom,
+    closeRoomAndDelete,
   } = useE2EESync({
     doc,
     viewState,
@@ -285,24 +288,57 @@ export default function Workspace({
   }, [doc]);
 
   // Đồng bộ tin nhắn Chat phòng mã hóa E2EE qua doc.getArray('room-chat')
+  // Luôn sắp xếp theo thời gian (timestamp) để không bao giờ bị đảo thứ tự CRDT
   useEffect(() => {
+    const sortChatMessages = (rawList) => {
+      const seen = new Set();
+      const unique = [];
+      for (const item of rawList) {
+        if (!item || !item.id || seen.has(item.id)) continue;
+        seen.add(item.id);
+        unique.push(item);
+      }
+      return unique.sort(
+        (a, b) => (a.timestamp || 0) - (b.timestamp || 0) || String(a.id).localeCompare(String(b.id))
+      );
+    };
+
     const yChat = doc.getArray('room-chat');
-    setChatMessages(yChat.toArray());
+    const yProfiles = doc.getMap('user-profiles');
+    setChatMessages(sortChatMessages(yChat.toArray()));
+    setChatUserProfiles(yProfiles.toJSON());
     setUnreadChatCount(0);
 
+    const handleProfilesObserve = () => {
+      setChatUserProfiles(yProfiles.toJSON());
+    };
+
     const handleChatObserve = (event) => {
-      setChatMessages(yChat.toArray());
-      if (!event.transaction.local && !isChatOpenRef.current) {
+      setChatMessages(sortChatMessages(yChat.toArray()));
+      // Chỉ đếm tin chưa đọc cho tin nhắn mới từ người khác sau khi đồng bộ phòng xong
+      if (event.transaction.origin === 'remote' && !isChatOpenRef.current) {
         let added = 0;
+        const myUserId = currentUserRef.current?.id;
         for (const op of event.changes.delta) {
-          if (op.insert) added += op.insert.length;
+          if (op.insert) {
+            for (const item of op.insert) {
+              const fromMe =
+                (item?.senderUserId && myUserId && item.senderUserId === myUserId) ||
+                item?.senderId === doc.clientID;
+              if (!fromMe) added += 1;
+            }
+          }
         }
         if (added > 0) setUnreadChatCount((prev) => prev + added);
       }
     };
 
     yChat.observe(handleChatObserve);
-    return () => yChat.unobserve(handleChatObserve);
+    yProfiles.observe(handleProfilesObserve);
+    return () => {
+      yChat.unobserve(handleChatObserve);
+      yProfiles.unobserve(handleProfilesObserve);
+    };
   }, [doc]);
 
   // Đồng bộ tiêu đề tài liệu qua doc.getText('title')
@@ -336,7 +372,12 @@ export default function Workspace({
       const trimmed = text.trim();
       if (!trimmed || viewState !== 'SHARED' || decryptErrorRef.current) return;
       const yChat = doc.getArray('room-chat');
+      const yProfiles = doc.getMap('user-profiles');
       doc.transact(() => {
+        yProfiles.set(currentUser.id, {
+          name: currentUser.name,
+          color: currentUser.color,
+        });
         yChat.push([
           {
             id: crypto.randomUUID(),
@@ -414,6 +455,15 @@ export default function Workspace({
       const updated = { ...currentUser, name: newName.trim() };
       saveBrowserUser(updated);
       setCurrentUser(updated);
+      if (viewState === 'SHARED' && !decryptErrorRef.current) {
+        const yProfiles = doc.getMap('user-profiles');
+        doc.transact(() => {
+          yProfiles.set(updated.id, {
+            name: updated.name,
+            color: updated.color,
+          });
+        }, 'chat-message');
+      }
       if (provider) provider.awareness.setLocalStateField('user', updated);
       if (editor?.commands?.updateUser) editor.commands.updateUser(updated);
     }
@@ -441,8 +491,6 @@ export default function Workspace({
         isHistoryOpen={isHistoryOpen}
         historyRecordsCount={historyRecords.length}
         isExportOpen={isExportOpen}
-        isChatOpen={isChatOpen}
-        unreadChatCount={unreadChatCount}
         isCopied={isCopied}
         isRoomIdCopied={isRoomIdCopied}
         onOpenDocsDrawer={() => {
@@ -462,6 +510,10 @@ export default function Workspace({
             onCreateNewDoc?.();
           }
         }}
+        onDeleteCurrentDoc={() => {
+          flushPendingHistoryRecord();
+          closeRoomAndDelete(() => onDeleteCurrentDoc?.());
+        }}
         onRenameUser={handleRenameUser}
         onToggleHistory={() => {
           flushPendingHistoryRecord();
@@ -480,16 +532,6 @@ export default function Workspace({
         onShareRequest={() => {
           flushPendingHistoryRecord();
           onShareRequest();
-        }}
-        onToggleChat={() => {
-          setIsChatOpen((prev) => {
-            const next = !prev;
-            if (next) {
-              setUnreadChatCount(0);
-              setIsHistoryOpen(false);
-            }
-            return next;
-          });
         }}
         onCopyRoomId={handleCopyRoomId}
         onCopyLink={handleCopyLink}
@@ -585,12 +627,34 @@ export default function Workspace({
             isOpen={isChatOpen}
             onClose={() => setIsChatOpen(false)}
             messages={chatMessages}
+            userProfiles={chatUserProfiles}
             currentClientId={doc.clientID}
             currentUserId={currentUser.id}
             onSendMessage={handleSendChatMessage}
           />
         )}
       </div>
+
+      {/* Bong bóng Chat hình tròn góc dưới bên phải (ẩn khi đang mở chat hoặc xem lịch sử) */}
+      {viewState === 'SHARED' && !decryptError && !isChatOpen && !isHistoryOpen && (
+        <button
+          type="button"
+          onClick={() => {
+            setIsChatOpen(true);
+            setUnreadChatCount(0);
+          }}
+          className="fixed bottom-5 right-5 z-30 w-12 h-12 sm:w-14 sm:h-14 rounded-full bg-blue-600 hover:bg-blue-700 active:scale-95 text-white shadow-lg hover:shadow-xl transition-all flex items-center justify-center"
+          title="Mở chat phòng mã hóa E2EE"
+          aria-label="Mở chat phòng"
+        >
+          <MessageSquare className="w-6 h-6" />
+          {unreadChatCount > 0 && (
+            <span className="absolute -top-1 -right-1 min-w-[22px] h-[22px] px-1.5 bg-red-500 text-white text-xs font-bold rounded-full flex items-center justify-center ring-2 ring-white shadow-xs">
+              {unreadChatCount > 9 ? '9+' : unreadChatCount}
+            </span>
+          )}
+        </button>
+      )}
     </div>
   );
 }

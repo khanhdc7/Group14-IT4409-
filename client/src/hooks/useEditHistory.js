@@ -126,6 +126,7 @@ export function useEditHistory({
     const handleDocEditForHistory = (_update, origin) => {
       if (
         origin === 'remote' ||
+        origin === 'remote-sync' ||
         origin === 'chat-message' ||
         origin === 'edit-history' ||
         origin === 'doc-config' ||
