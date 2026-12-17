@@ -16,7 +16,11 @@ import { SmartBullet } from '../extensions/smartBullet';
 import { SearchHighlight } from '../extensions/searchHighlight';
 import { clearCreatorSession } from '../utils/crypto';
 import { processImageFile, exportDocumentFile } from '../utils/documentExport';
-import { loadOrCreateTabUser, saveTabUser } from '../utils/userProfile';
+import {
+  BROWSER_USER_STORAGE_KEY,
+  loadOrCreateBrowserUser,
+  saveBrowserUser,
+} from '../utils/userProfile';
 import { useE2EESync } from '../hooks/useE2EESync';
 import { useEditHistory } from '../hooks/useEditHistory';
 
@@ -58,10 +62,27 @@ export default function Workspace({
   const [isLocalReadOnly, setIsLocalReadOnly] = useState(() => initialReadOnly);
   const [isLockedForViewers, setIsLockedForViewers] = useState(false);
 
-  const [currentUser, setCurrentUser] = useState(() => loadOrCreateTabUser());
+  const [currentUser, setCurrentUser] = useState(() => loadOrCreateBrowserUser());
   const currentUserRef = useRef(currentUser);
   currentUserRef.current = currentUser;
   const editorRef = useRef(null);
+
+  // Đồng bộ hồ sơ người dùng nếu người dùng đổi tên ở một tab khác trong cùng trình duyệt
+  useEffect(() => {
+    const handleStorageSync = (e) => {
+      if (e.key !== BROWSER_USER_STORAGE_KEY || !e.newValue) return;
+      try {
+        const parsed = JSON.parse(e.newValue);
+        if (parsed && parsed.id && parsed.name && parsed.color) {
+          setCurrentUser(parsed);
+        }
+      } catch {
+        // Bỏ qua nếu dữ liệu JSON không hợp lệ
+      }
+    };
+    window.addEventListener('storage', handleStorageSync);
+    return () => window.removeEventListener('storage', handleStorageSync);
+  }, []);
 
   const isEnforcedByOwner = !isCreator && viewState === 'SHARED' && isLockedForViewers;
   const effectiveReadOnly = isEnforcedByOwner || isLocalReadOnly;
@@ -320,6 +341,7 @@ export default function Workspace({
           {
             id: crypto.randomUUID(),
             senderId: doc.clientID,
+            senderUserId: currentUser.id,
             senderName: currentUser.name,
             senderColor: currentUser.color,
             text: trimmed,
@@ -390,7 +412,7 @@ export default function Workspace({
     const newName = prompt('Nhập tên hiển thị của bạn:', currentUser.name);
     if (newName && newName.trim()) {
       const updated = { ...currentUser, name: newName.trim() };
-      saveTabUser(updated);
+      saveBrowserUser(updated);
       setCurrentUser(updated);
       if (provider) provider.awareness.setLocalStateField('user', updated);
       if (editor?.commands?.updateUser) editor.commands.updateUser(updated);
@@ -564,6 +586,7 @@ export default function Workspace({
             onClose={() => setIsChatOpen(false)}
             messages={chatMessages}
             currentClientId={doc.clientID}
+            currentUserId={currentUser.id}
             onSendMessage={handleSendChatMessage}
           />
         )}

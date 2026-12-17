@@ -6,7 +6,7 @@ import {
   encryptData,
   decryptData,
 } from '../utils/crypto';
-import { saveTabUser, pickDistinctColor } from '../utils/userProfile';
+import { saveBrowserUser, pickDistinctColor } from '../utils/userProfile';
 
 // ==========================================
 // HOOK ĐỒNG BỘ MẠNG E2EE + AWARENESS + COMPACTION
@@ -102,7 +102,9 @@ export function useE2EESync({
 
       if (!hasEditedInRoomRef.current) {
         const myColor = (currentUserRef.current.color || '').toLowerCase();
-        const others = users.filter((u) => u.clientId !== doc.clientID);
+        const others = users.filter(
+          (u) => u.clientId !== doc.clientID && u.id !== currentUserRef.current.id
+        );
         const collidingOther = others.find(
           (u) => (u.color || '').toLowerCase() === myColor
         );
@@ -116,7 +118,7 @@ export function useE2EESync({
           if (distinctColor.toLowerCase() !== myColor) {
             const nextUser = { ...currentUserRef.current, color: distinctColor };
             currentUserRef.current = nextUser;
-            saveTabUser(nextUser);
+            saveBrowserUser(nextUser);
             setCurrentUser(nextUser);
             awareness.setLocalStateField('user', nextUser);
           }

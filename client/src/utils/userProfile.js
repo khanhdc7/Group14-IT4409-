@@ -1,10 +1,10 @@
 import { USER_COLORS } from '../constants/editorConstants.js';
 
 // ==========================================
-// HỒ SƠ NGƯỜI DÙNG THEO TAB & TIỆN ÍCH MÀU SẮC
+// HỒ SƠ NGƯỜI DÙNG CỐ ĐỊNH THEO TRÌNH DUYỆT & TIỆN ÍCH MÀU SẮC
 // ==========================================
 
-const TAB_USER_STORAGE_KEY = 'e2ee_tab_user_v1';
+export const BROWSER_USER_STORAGE_KEY = 'e2ee_browser_user_v1';
 
 export function getRandomColor() {
   return USER_COLORS[Math.floor(Math.random() * USER_COLORS.length)];
@@ -40,9 +40,10 @@ export function hexToRgba(hex, alpha = 0.18) {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-export function loadOrCreateTabUser() {
+// Tạo hoặc đọc hồ sơ người dùng cố định gắn liền với trình duyệt (localStorage)
+export function loadOrCreateBrowserUser() {
   try {
-    const raw = sessionStorage.getItem(TAB_USER_STORAGE_KEY);
+    const raw = localStorage.getItem(BROWSER_USER_STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && parsed.id && parsed.name && parsed.color) {
@@ -50,8 +51,9 @@ export function loadOrCreateTabUser() {
       }
     }
   } catch {
-    // Bỏ qua nếu sessionStorage không khả dụng
+    // Bỏ qua nếu localStorage không khả dụng
   }
+
   const randomNum = Math.floor(100 + Math.random() * 900);
   const created = {
     id:
@@ -61,13 +63,13 @@ export function loadOrCreateTabUser() {
     name: `Thành viên #${randomNum}`,
     color: getRandomColor(),
   };
-  saveTabUser(created);
+  saveBrowserUser(created);
   return created;
 }
 
-export function saveTabUser(user) {
+export function saveBrowserUser(user) {
   try {
-    sessionStorage.setItem(TAB_USER_STORAGE_KEY, JSON.stringify(user));
+    localStorage.setItem(BROWSER_USER_STORAGE_KEY, JSON.stringify(user));
   } catch {
     // Bỏ qua
   }
