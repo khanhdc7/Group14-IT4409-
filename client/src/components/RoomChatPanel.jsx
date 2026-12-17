@@ -9,6 +9,7 @@ export default function RoomChatPanel({
   onClose,
   messages,
   currentClientId,
+  currentUserId,
   onSendMessage,
 }) {
   const [draft, setDraft] = useState('');
@@ -74,7 +75,9 @@ export default function RoomChatPanel({
             </div>
           ) : (
             messages.map((msg) => {
-              const isMine = msg.senderId === currentClientId;
+              const isMine = msg.senderUserId
+                ? msg.senderUserId === currentUserId
+                : msg.senderId === currentClientId;
               return (
                 <div
                   key={msg.id}
