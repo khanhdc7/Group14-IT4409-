@@ -3,7 +3,7 @@ import { useEditor, EditorContent } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
 import Collaboration from '@tiptap/extension-collaboration';
 import CollaborationCursor from '@tiptap/extension-collaboration-cursor';
-import { ShieldAlert } from 'lucide-react';
+import { ShieldAlert, MessageSquare } from 'lucide-react';
 
 import {
   Underline,
@@ -42,6 +42,7 @@ export default function Workspace({
   hostDocsCount = 0,
   onOpenDocsDrawer,
   onCreateNewDoc,
+  onDeleteCurrentDoc,
   onShareRequest,
   onJoinRequest,
   onStopShare,
@@ -441,8 +442,6 @@ export default function Workspace({
         isHistoryOpen={isHistoryOpen}
         historyRecordsCount={historyRecords.length}
         isExportOpen={isExportOpen}
-        isChatOpen={isChatOpen}
-        unreadChatCount={unreadChatCount}
         isCopied={isCopied}
         isRoomIdCopied={isRoomIdCopied}
         onOpenDocsDrawer={() => {
@@ -460,6 +459,16 @@ export default function Workspace({
             }
           } else {
             onCreateNewDoc?.();
+          }
+        }}
+        onDeleteCurrentDoc={() => {
+          const docLabel = title.trim() || 'Văn bản không tiêu đề';
+          const confirmMsg =
+            viewState === 'SHARED'
+              ? `Bạn có chắc chắn muốn xóa "${docLabel}" khỏi danh sách Văn bản của tôi?`
+              : `Bạn có chắc chắn muốn xóa bản nháp "${docLabel}"? Thao tác này không thể hoàn tác.`;
+          if (window.confirm(confirmMsg)) {
+            onDeleteCurrentDoc?.();
           }
         }}
         onRenameUser={handleRenameUser}
@@ -480,16 +489,6 @@ export default function Workspace({
         onShareRequest={() => {
           flushPendingHistoryRecord();
           onShareRequest();
-        }}
-        onToggleChat={() => {
-          setIsChatOpen((prev) => {
-            const next = !prev;
-            if (next) {
-              setUnreadChatCount(0);
-              setIsHistoryOpen(false);
-            }
-            return next;
-          });
         }}
         onCopyRoomId={handleCopyRoomId}
         onCopyLink={handleCopyLink}
@@ -591,6 +590,27 @@ export default function Workspace({
           />
         )}
       </div>
+
+      {viewState === 'SHARED' && !decryptError && !isChatOpen && (
+        <button
+          type="button"
+          onClick={() => {
+            setIsChatOpen(true);
+            setUnreadChatCount(0);
+            setIsHistoryOpen(false);
+          }}
+          className="fixed bottom-5 right-5 z-30 w-14 h-14 rounded-full bg-blue-600 hover:bg-blue-700 active:scale-95 text-white shadow-lg flex items-center justify-center transition-all cursor-pointer"
+          title="Mở khung chat phòng mã hóa E2EE"
+          aria-label="Mở khung chat phòng"
+        >
+          <MessageSquare className="w-6 h-6" />
+          {unreadChatCount > 0 && (
+            <span className="absolute -top-1 -right-1 min-w-[22px] h-[22px] px-1.5 bg-red-500 text-white text-[11px] font-bold rounded-full flex items-center justify-center ring-2 ring-white shadow-sm">
+              {unreadChatCount > 9 ? '9+' : unreadChatCount}
+            </span>
+          )}
+        </button>
+      )}
     </div>
   );
 }

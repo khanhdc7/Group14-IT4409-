@@ -447,6 +447,34 @@ export default function App() {
     [cancelPendingSave, commitHostDocs, replaceDoc, showToast]
   );
 
+  const handleDeleteCurrentDoc = useCallback(() => {
+    const currentItem = hostDocsRef.current.find(
+      (d) =>
+        (activeDocIdRef.current && d.id === activeDocIdRef.current) ||
+        (viewStateRef.current === 'SHARED' &&
+          d.type === 'SHARED' &&
+          roomIdRef.current &&
+          d.roomId === roomIdRef.current)
+    );
+
+    if (currentItem) {
+      handleDeleteDoc(currentItem);
+      return;
+    }
+
+    cancelPendingSave();
+    activeDocIdRef.current = null;
+    setActiveDocId(null);
+    localStorage.removeItem(ACTIVE_LOCAL_DOC_KEY);
+    replaceDoc(new Y.Doc());
+    setRoomId(null);
+    setAesKey(null);
+    setIsCreator(true);
+    setViewState('LOCAL');
+    window.history.pushState({}, '', window.location.pathname);
+    showToast('Đã xóa nội dung văn bản hiện tại.', 'info');
+  }, [cancelPendingSave, handleDeleteDoc, replaceDoc, showToast]);
+
   const handleCreateShare = async (password) => {
     cancelPendingSave();
     const newRoomId = crypto.randomUUID().split('-')[0];
@@ -663,6 +691,7 @@ export default function App() {
           setIsDocsDrawerOpen(true);
         }}
         onCreateNewDoc={handleCreateNewDoc}
+        onDeleteCurrentDoc={handleDeleteCurrentDoc}
         initialReadOnly={bootState.initialReadOnly}
         onShareRequest={() => setIsShareModalOpen(true)}
         onJoinRequest={() => setIsJoinModalOpen(true)}
