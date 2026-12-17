@@ -8,7 +8,14 @@
 
 ---
 
+<<<<<<< HEAD
 ## Kiến trúc hệ thống
+=======
+Chức năng:
+      - Chat trong phòng
+      - Lịch sử chỉnh sửa
+      - Tách file
+>>>>>>> 13f63c0f4a04cfa3365505060c623dab99fd1423
 
 Hệ thống áp dụng mô hình **2 tầng `Y.Doc` (Dual-Doc E2EE Tunneling)**: toàn bộ nội dung văn bản, tiêu đề, cấu hình quyền, tin nhắn chat và lịch sử chỉnh sửa được xử lý ở `Y.Doc` cục bộ, sau đó mã hóa **AES-256-GCM** (khóa dẫn xuất từ mật khẩu bằng **PBKDF2 100.000 vòng + Salt theo mã phòng**) trước khi đồng bộ qua `y-websocket` và lưu xuống **MongoDB Atlas**.
 
@@ -42,6 +49,7 @@ flowchart LR
 ---
 
 ## Tính năng nổi bật
+
 
 ### Bảo mật & Mã hóa đầu cuối (E2EE)
 - **Zero-Knowledge AES-256-GCM + PBKDF2**: Dẫn xuất khóa 256-bit từ mật khẩu (tối thiểu 6 ký tự, 100.000 vòng SHA-256, salt gắn theo `roomId`), mỗi gói cập nhật dùng IV 12 byte ngẫu nhiên.
