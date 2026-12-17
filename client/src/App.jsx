@@ -3643,6 +3643,33 @@ export default function App() {
   const roomIdRef = useRef(roomId);
   const isCreatorRef = useRef(isCreator);
   const deletedDocIdsRef = useRef(new Set());
+  const saveTimerRef = useRef(null);
+
+  const cancelPendingSave = useCallback(() => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+  }, []);
+
+  const replaceDoc = useCallback((nextDoc) => {
+    docRef.current = nextDoc;
+    setDoc(nextDoc);
+  }, []);
+
+  // Hủy Y.Doc cũ một cách an toàn sau khi React và TipTap đã chuyển hoàn toàn sang doc mới
+  useEffect(() => {
+    const current = doc;
+    return () => {
+      setTimeout(() => {
+        try {
+          current.destroy();
+        } catch {
+          // Bỏ qua nếu doc đã được dọn trước đó
+        }
+      }, 0);
+    };
+  }, [doc]);
 
   useEffect(() => {
     docRef.current = doc;
@@ -3678,11 +3705,11 @@ export default function App() {
 
   // Hàm lưu nhanh trạng thái hiện tại của văn bản đang mở vào danh sách của host
   const persistDocSnapshot = useCallback(
-    (targetDoc, currentViewState, currentRoomId, currentIsCreator) => {
-      if (!currentIsCreator) return;
+    (targetDoc, currentViewState, currentRoomId, currentIsCreator, explicitDocId = undefined) => {
+      if (!currentIsCreator || !targetDoc || targetDoc.isDestroyed) return;
       if (currentViewState !== 'LOCAL' && currentViewState !== 'SHARED') return;
 
-      const currentActiveId = activeDocIdRef.current;
+      const currentActiveId = explicitDocId !== undefined ? explicitDocId : activeDocIdRef.current;
       if (currentActiveId && deletedDocIdsRef.current.has(currentActiveId)) {
         return;
       }
@@ -3705,6 +3732,10 @@ export default function App() {
 
       if (existingIndex !== -1) {
         const existing = prevDocs[existingIndex];
+        // Nếu phòng SHARED đang chờ tải xong từ mạng mà doc cục bộ còn trống -> giữ nguyên tiêu đề & preview cũ
+        if (currentViewState === 'SHARED' && !hasContent) {
+          return;
+        }
         const updatedItem = {
           ...existing,
           title: currentTitle,
@@ -3723,8 +3754,10 @@ export default function App() {
           return;
         }
         resolvedId = resolvedId || crypto.randomUUID();
-        activeDocIdRef.current = resolvedId;
-        setActiveDocId(resolvedId);
+        if (explicitDocId === undefined || explicitDocId === activeDocIdRef.current) {
+          activeDocIdRef.current = resolvedId;
+          setActiveDocId(resolvedId);
+        }
         if (currentViewState === 'LOCAL') {
           localStorage.setItem(ACTIVE_LOCAL_DOC_KEY, resolvedId);
         }
@@ -3741,11 +3774,17 @@ export default function App() {
       }
 
       if (currentViewState === 'LOCAL' && resolvedId) {
-        saveDraftState(resolvedId, targetDoc);
+        const saved = saveDraftState(resolvedId, targetDoc);
+        if (!saved) {
+          showToast(
+            'Bộ nhớ trình duyệt đã đầy (có thể do nhiều ảnh lớn). Hãy xóa bớt bản nháp cũ để tránh mất dữ liệu.',
+            'warning'
+          );
+        }
       }
       commitHostDocs(nextDocs);
     },
-    [commitHostDocs]
+    [commitHostDocs, showToast]
   );
 
   // Tự động cập nhật tiêu đề, trích đoạn & lưu bản nháp cục bộ khi host chỉnh sửa
@@ -3753,34 +3792,36 @@ export default function App() {
     if (!isCreator) return;
     if (viewState !== 'LOCAL' && viewState !== 'SHARED') return;
 
-    let saveTimer = null;
+    const boundDoc = doc;
+    const boundDocId = activeDocId;
+    const boundViewState = viewState;
+    const boundRoomId = roomId;
 
     const handleDocUpdate = () => {
-      if (saveTimer) clearTimeout(saveTimer);
-      saveTimer = setTimeout(() => {
-        persistDocSnapshot(doc, viewState, roomId, isCreator);
+      cancelPendingSave();
+      saveTimerRef.current = setTimeout(() => {
+        saveTimerRef.current = null;
+        if (docRef.current !== boundDoc) return;
+        persistDocSnapshot(boundDoc, boundViewState, boundRoomId, true, boundDocId);
       }, 300);
     };
 
     const handleBeforeUnload = () => {
-      if (saveTimer) {
-        clearTimeout(saveTimer);
-        saveTimer = null;
-      }
-      if (viewState === 'LOCAL' && activeDocIdRef.current && !deletedDocIdsRef.current.has(activeDocIdRef.current)) {
-        saveDraftState(activeDocIdRef.current, doc);
+      cancelPendingSave();
+      if (boundViewState === 'LOCAL' && boundDocId && !deletedDocIdsRef.current.has(boundDocId)) {
+        saveDraftState(boundDocId, boundDoc);
       }
     };
 
-    doc.on('update', handleDocUpdate);
+    boundDoc.on('update', handleDocUpdate);
     window.addEventListener('beforeunload', handleBeforeUnload);
 
     return () => {
-      doc.off('update', handleDocUpdate);
+      boundDoc.off('update', handleDocUpdate);
       window.removeEventListener('beforeunload', handleBeforeUnload);
-      if (saveTimer) clearTimeout(saveTimer);
+      cancelPendingSave();
     };
-  }, [doc, isCreator, viewState, roomId, persistDocSnapshot]);
+  }, [doc, activeDocId, isCreator, viewState, roomId, persistDocSnapshot, cancelPendingSave]);
 
   // Tự động khôi phục phiên E2EE cho chủ phòng khi reload trang mà không cần nhập lại mật khẩu
   useEffect(() => {
@@ -3814,11 +3855,12 @@ export default function App() {
 
   // Tạo văn bản mới và tự động thêm vào danh sách của host
   const handleCreateNewDoc = useCallback(() => {
+    cancelPendingSave();
     const wasShared = viewStateRef.current === 'SHARED' && isCreatorRef.current;
 
-    // Lưu bản nháp hiện tại trước khi chuyển
-    if (viewStateRef.current === 'LOCAL' && isCreatorRef.current && activeDocIdRef.current) {
-      persistDocSnapshot(docRef.current, 'LOCAL', null, true);
+    // Lưu bản nháp hiện tại trước khi chuyển (kể cả khi chưa kịp gán activeDocId)
+    if (viewStateRef.current === 'LOCAL' && isCreatorRef.current) {
+      persistDocSnapshot(docRef.current, 'LOCAL', null, true, activeDocIdRef.current);
     }
 
     const now = Date.now();
@@ -3839,10 +3881,7 @@ export default function App() {
     setActiveDocId(newId);
     localStorage.setItem(ACTIVE_LOCAL_DOC_KEY, newId);
 
-    setDoc((prevDoc) => {
-      prevDoc.destroy();
-      return new Y.Doc();
-    });
+    replaceDoc(new Y.Doc());
     setRoomId(null);
     setAesKey(null);
     setIsCreator(true);
@@ -3856,7 +3895,7 @@ export default function App() {
         : 'Đã tạo văn bản mới và thêm vào danh sách!',
       'info'
     );
-  }, [commitHostDocs, persistDocSnapshot, showToast]);
+  }, [cancelPendingSave, commitHostDocs, persistDocSnapshot, replaceDoc, showToast]);
 
   // Mở nhanh một bản nháp hoặc phòng chia sẻ từ danh sách của host
   const handleSelectDoc = useCallback(
@@ -3872,9 +3911,11 @@ export default function App() {
         return;
       }
 
+      cancelPendingSave();
+
       // Lưu bản nháp hiện tại trước khi chuyển sang văn bản khác
-      if (viewStateRef.current === 'LOCAL' && isCreatorRef.current && activeDocIdRef.current) {
-        persistDocSnapshot(docRef.current, 'LOCAL', null, true);
+      if (viewStateRef.current === 'LOCAL' && isCreatorRef.current) {
+        persistDocSnapshot(docRef.current, 'LOCAL', null, true, activeDocIdRef.current);
       }
 
       if (item.type === 'LOCAL') {
@@ -3885,10 +3926,7 @@ export default function App() {
         setActiveDocId(item.id);
         localStorage.setItem(ACTIVE_LOCAL_DOC_KEY, item.id);
 
-        setDoc((prevDoc) => {
-          prevDoc.destroy();
-          return nextDoc;
-        });
+        replaceDoc(nextDoc);
         setRoomId(null);
         setAesKey(null);
         setIsCreator(true);
@@ -3907,13 +3945,11 @@ export default function App() {
         try {
           const savedKey = await loadCreatorKeyFromStorage(targetRoomId);
           if (savedKey) {
+            cancelPendingSave();
             localStorage.setItem(CREATOR_FLAG_PREFIX + targetRoomId, 'true');
             activeDocIdRef.current = item.id;
             setActiveDocId(item.id);
-            setDoc((prevDoc) => {
-              prevDoc.destroy();
-              return new Y.Doc();
-            });
+            replaceDoc(new Y.Doc());
             setRoomId(targetRoomId);
             setAesKey(savedKey);
             setIsCreator(true);
@@ -3927,13 +3963,11 @@ export default function App() {
         }
 
         // Chưa có khóa lưu trong localStorage -> yêu cầu nhập mật khẩu nhưng vẫn giữ quyền chủ phòng
+        cancelPendingSave();
         localStorage.setItem(CREATOR_FLAG_PREFIX + targetRoomId, 'true');
         activeDocIdRef.current = item.id;
         setActiveDocId(item.id);
-        setDoc((prevDoc) => {
-          prevDoc.destroy();
-          return new Y.Doc();
-        });
+        replaceDoc(new Y.Doc());
         setRoomId(targetRoomId);
         setAesKey(null);
         setIsCreator(true);
@@ -3941,7 +3975,7 @@ export default function App() {
         window.history.pushState({}, '', `?room=${targetRoomId}`);
       }
     },
-    [persistDocSnapshot]
+    [cancelPendingSave, persistDocSnapshot, replaceDoc]
   );
 
   // Xóa bản nháp / trang văn bản không cần dùng đến khỏi danh sách của host
@@ -3965,6 +3999,7 @@ export default function App() {
       commitHostDocs(nextDocs);
 
       if (isDeletingActive) {
+        cancelPendingSave();
         const remainingLocal = nextDocs
           .filter((d) => d.type === 'LOCAL')
           .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
@@ -3976,18 +4011,12 @@ export default function App() {
           activeDocIdRef.current = fallbackLocalDoc.id;
           setActiveDocId(fallbackLocalDoc.id);
           localStorage.setItem(ACTIVE_LOCAL_DOC_KEY, fallbackLocalDoc.id);
-          setDoc((prevDoc) => {
-            prevDoc.destroy();
-            return nextDoc;
-          });
+          replaceDoc(nextDoc);
         } else {
           activeDocIdRef.current = null;
           setActiveDocId(null);
           localStorage.removeItem(ACTIVE_LOCAL_DOC_KEY);
-          setDoc((prevDoc) => {
-            prevDoc.destroy();
-            return new Y.Doc();
-          });
+          replaceDoc(new Y.Doc());
         }
         setRoomId(null);
         setAesKey(null);
@@ -4003,10 +4032,11 @@ export default function App() {
         'info'
       );
     },
-    [commitHostDocs, showToast]
+    [cancelPendingSave, commitHostDocs, replaceDoc, showToast]
   );
 
   const handleCreateShare = async (password) => {
+    cancelPendingSave();
     const newRoomId = crypto.randomUUID().split('-')[0];
     const key = await deriveAESKey(password, newRoomId, true);
 
@@ -4053,20 +4083,18 @@ export default function App() {
   };
 
   const handleJoinByCode = async (targetRoomId, password) => {
+    cancelPendingSave();
     // Tham gia bằng mã phòng luôn vào với vai trò Người cộng tác (Chủ phòng mở lại phòng của mình từ "Văn bản của tôi")
     const key = await deriveAESKey(password, targetRoomId, false);
 
-    if (viewStateRef.current === 'LOCAL' && isCreatorRef.current && activeDocIdRef.current) {
-      persistDocSnapshot(docRef.current, 'LOCAL', null, true);
+    if (viewStateRef.current === 'LOCAL' && isCreatorRef.current) {
+      persistDocSnapshot(docRef.current, 'LOCAL', null, true, activeDocIdRef.current);
     }
 
     activeDocIdRef.current = null;
     setActiveDocId(null);
 
-    setDoc((prevDoc) => {
-      prevDoc.destroy();
-      return new Y.Doc();
-    });
+    replaceDoc(new Y.Doc());
     setRoomId(targetRoomId);
     setAesKey(key);
     setIsCreator(false);
@@ -4078,6 +4106,7 @@ export default function App() {
   };
 
   const handleUnlockJoin = async (password) => {
+    cancelPendingSave();
     const currentParams = new URLSearchParams(window.location.search);
     const isGuestInvite =
       currentParams.get('join') === '1' || currentParams.get('role') === 'guest';
@@ -4094,10 +4123,7 @@ export default function App() {
     activeDocIdRef.current = matchedDoc ? matchedDoc.id : null;
     setActiveDocId(matchedDoc ? matchedDoc.id : null);
 
-    setDoc((prevDoc) => {
-      prevDoc.destroy();
-      return new Y.Doc();
-    });
+    replaceDoc(new Y.Doc());
     setAesKey(key);
     setIsCreator(wasCreator);
     setViewState('SHARED');
@@ -4105,6 +4131,7 @@ export default function App() {
 
   const handleStopShare = useCallback(
     (resetDocument = false, closedRoomId = null) => {
+      cancelPendingSave();
       if (resetDocument === true) {
         if (closedRoomId) {
           const nextDocs = hostDocsRef.current.filter((d) => d.roomId !== closedRoomId);
@@ -4113,10 +4140,7 @@ export default function App() {
         activeDocIdRef.current = null;
         setActiveDocId(null);
         localStorage.removeItem(ACTIVE_LOCAL_DOC_KEY);
-        setDoc((prevDoc) => {
-          prevDoc.destroy();
-          return new Y.Doc();
-        });
+        replaceDoc(new Y.Doc());
       } else {
         // Chủ phòng bấm "Huỷ chia sẻ" và giữ lại nội dung -> chuyển mục trong danh sách về Bản nháp cục bộ
         const currentDoc = docRef.current;
@@ -4157,7 +4181,7 @@ export default function App() {
       setIsCreator(true);
       window.history.pushState({}, '', window.location.pathname);
     },
-    [commitHostDocs]
+    [cancelPendingSave, commitHostDocs, replaceDoc]
   );
 
   if (viewState === 'RESTORING') {
@@ -4209,8 +4233,9 @@ export default function App() {
         isCreator={isCreator}
         hostDocsCount={hostDocs.length}
         onOpenDocsDrawer={() => {
+          cancelPendingSave();
           if (isCreator && (viewState === 'LOCAL' || viewState === 'SHARED')) {
-            persistDocSnapshot(doc, viewState, roomId, isCreator);
+            persistDocSnapshot(doc, viewState, roomId, isCreator, activeDocId);
           }
           setIsDocsDrawerOpen(true);
         }}
