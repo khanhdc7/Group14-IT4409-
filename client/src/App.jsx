@@ -53,7 +53,9 @@ import {
   Edit3,
   Search,
   FolderOpen,
-  Clock
+  Clock,
+  MessageSquare,
+  Send
 } from 'lucide-react';
 import './index.css';
 import './App.css';
@@ -2736,6 +2738,130 @@ function HostDocumentsDrawer({
 }
 
 // ==========================================
+// 3C. KHUNG CHAT PHÒNG MÃ HÓA E2EE (RoomChatPanel)
+// ==========================================
+function RoomChatPanel({ isOpen, onClose, messages, currentClientId, onSendMessage }) {
+  const [draft, setDraft] = useState('');
+  const listEndRef = useRef(null);
+
+  useEffect(() => {
+    if (isOpen && listEndRef.current) {
+      listEndRef.current.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [isOpen, messages.length]);
+
+  if (!isOpen) return null;
+
+  const formatTime = (ts) => {
+    if (!ts) return '';
+    const d = new Date(ts);
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    return `${hh}:${mm}`;
+  };
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    const trimmed = draft.trim();
+    if (!trimmed) return;
+    onSendMessage(trimmed);
+    setDraft('');
+  };
+
+  return (
+    <div className="fixed bottom-4 right-4 z-40 w-[calc(100vw-2rem)] sm:w-96 h-[460px] max-h-[75vh] bg-white rounded-2xl shadow-2xl border border-gray-200 flex flex-col overflow-hidden">
+      {/* Header khung chat */}
+      <div className="px-4 py-3 bg-gray-900 text-white flex items-center justify-between shrink-0">
+        <div className="flex items-center gap-2">
+          <MessageSquare className="w-4 h-4 text-blue-400 shrink-0" />
+          <span className="font-semibold text-sm">Chat phòng</span>
+          <span className="text-[11px] bg-white/15 text-gray-200 px-2 py-0.5 rounded-full">
+            {messages.length}
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="p-1 text-gray-300 hover:text-white hover:bg-white/10 rounded-lg transition-colors"
+          title="Đóng khung chat"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Danh sách tin nhắn */}
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-gray-50/70">
+        {messages.length === 0 ? (
+          <div className="h-full flex flex-col items-center justify-center text-center px-6 text-gray-400">
+            <MessageSquare className="w-9 h-9 mb-2 opacity-40" />
+            <p className="text-sm font-medium text-gray-500">Chưa có tin nhắn nào</p>
+            <p className="text-xs mt-1">
+              Tin nhắn được mã hóa E2EE cùng khóa phòng và tự động xóa khi huỷ chia sẻ.
+            </p>
+          </div>
+        ) : (
+          messages.map((msg) => {
+            const isMine = msg.senderId === currentClientId;
+            return (
+              <div
+                key={msg.id}
+                className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
+              >
+                <div className="flex items-center gap-1.5 mb-1 px-1">
+                  {!isMine && (
+                    <span
+                      className="w-2 h-2 rounded-full shrink-0"
+                      style={{ backgroundColor: msg.senderColor || '#2563eb' }}
+                    />
+                  )}
+                  <span className="text-[11px] font-medium text-gray-500">
+                    {isMine ? 'Bạn' : msg.senderName || 'Thành viên'}
+                  </span>
+                  <span className="text-[10px] text-gray-400">{formatTime(msg.timestamp)}</span>
+                </div>
+                <div
+                  className={`max-w-[82%] px-3 py-2 rounded-2xl text-sm break-words whitespace-pre-wrap shadow-xs ${
+                    isMine
+                      ? 'bg-blue-600 text-white rounded-br-sm'
+                      : 'bg-white text-gray-800 border border-gray-200 rounded-bl-sm'
+                  }`}
+                >
+                  {msg.text}
+                </div>
+              </div>
+            );
+          })
+        )}
+        <div ref={listEndRef} />
+      </div>
+
+      {/* Ô nhập tin nhắn */}
+      <form
+        onSubmit={handleSubmit}
+        className="p-2.5 bg-white border-t border-gray-200 flex items-center gap-2 shrink-0"
+      >
+        <input
+          type="text"
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          placeholder="Nhập tin nhắn trao đổi..."
+          maxLength={1000}
+          className="flex-1 px-3.5 py-2 text-sm bg-gray-50 border border-gray-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all"
+        />
+        <button
+          type="submit"
+          disabled={!draft.trim()}
+          className="p-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl transition-colors disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+          title="Gửi tin nhắn"
+        >
+          <Send className="w-4 h-4" />
+        </button>
+      </form>
+    </div>
+  );
+}
+
+// ==========================================
 // 4. KHÔNG GIAN LÀM VIỆC CHÍNH (Workspace)
 // ==========================================
 function Workspace({
@@ -2767,6 +2893,11 @@ function Workspace({
   const [onlineUsers, setOnlineUsers] = useState([]);
   const [isExportOpen, setIsExportOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [isChatOpen, setIsChatOpen] = useState(false);
+  const [chatMessages, setChatMessages] = useState([]);
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
+  const isChatOpenRef = useRef(false);
+  isChatOpenRef.current = isChatOpen;
   const [isLocalReadOnly, setIsLocalReadOnly] = useState(() => initialReadOnly);
   const [isLockedForViewers, setIsLockedForViewers] = useState(false);
 
@@ -2821,6 +2952,52 @@ function Workspace({
       docConfig.unobserve(syncLockState);
     };
   }, [doc]);
+
+  // Đồng bộ tin nhắn Chat phòng mã hóa E2EE qua doc.getArray('room-chat')
+  useEffect(() => {
+    const yChat = doc.getArray('room-chat');
+    setChatMessages(yChat.toArray());
+    setUnreadChatCount(0);
+
+    const handleChatObserve = (event) => {
+      const list = yChat.toArray();
+      setChatMessages(list);
+      if (!event.transaction.local && !isChatOpenRef.current) {
+        let added = 0;
+        for (const op of event.changes.delta) {
+          if (op.insert) added += op.insert.length;
+        }
+        if (added > 0) {
+          setUnreadChatCount((prev) => prev + added);
+        }
+      }
+    };
+
+    yChat.observe(handleChatObserve);
+    return () => {
+      yChat.unobserve(handleChatObserve);
+    };
+  }, [doc]);
+
+  const handleSendChatMessage = useCallback(
+    (text) => {
+      const trimmed = text.trim();
+      if (!trimmed || viewState !== 'SHARED' || decryptErrorRef.current) return;
+      const yChat = doc.getArray('room-chat');
+      const msg = {
+        id: crypto.randomUUID(),
+        senderId: doc.clientID,
+        senderName: currentUser.name,
+        senderColor: currentUser.color,
+        text: trimmed,
+        timestamp: Date.now(),
+      };
+      doc.transact(() => {
+        yChat.push([msg]);
+      }, 'chat-message');
+    },
+    [doc, viewState, currentUser]
+  );
 
   // Người xem bị ép chỉ đọc nếu chủ phòng bật khóa
   const isEnforcedByOwner = !isCreator && viewState === 'SHARED' && isLockedForViewers;
@@ -3009,6 +3186,8 @@ function Workspace({
       setDecryptError(false);
       setIsLocalReadOnly(false);
       setIsLockedForViewers(false);
+      setIsChatOpen(false);
+      setUnreadChatCount(0);
       setSyncStatus('Lưu cục bộ (Ngoại tuyến)');
       hasPushedInitial.current = false;
     }
@@ -3172,9 +3351,9 @@ function Workspace({
     const handleLocalUpdate = async (update, origin) => {
       if (origin === 'remote' || isApplyingRemote || decryptErrorRef.current || isCleanedUp) return;
 
-      // Bảo vệ: Nếu là người xem và chủ phòng đang khóa quyền sửa, chặn không gửi update lên mạng
+      // Bảo vệ: Nếu là người xem và chủ phòng đang khóa quyền sửa, chặn không gửi update văn bản lên mạng (vẫn cho phép gửi tin nhắn chat)
       const docConfig = doc.getMap('docConfig');
-      if (!isCreator && docConfig.get('lockedForViewers')) {
+      if (origin !== 'chat-message' && !isCreator && docConfig.get('lockedForViewers')) {
         console.warn('[E2EE Security] Bị chặn: Bạn không có quyền chỉnh sửa khi chủ phòng đã khóa.');
         return;
       }
@@ -3519,6 +3698,30 @@ function Workspace({
           ) : (
             <div className="flex items-center gap-1.5 bg-gray-100 rounded-lg p-1 border border-gray-200 shrink-0">
               <button
+                type="button"
+                onClick={() => {
+                  setIsChatOpen((prev) => {
+                    const next = !prev;
+                    if (next) setUnreadChatCount(0);
+                    return next;
+                  });
+                }}
+                className={`relative px-2.5 py-1 rounded-md font-medium text-xs shadow-xs transition-all border flex items-center gap-1 whitespace-nowrap ${
+                  isChatOpen
+                    ? 'bg-blue-600 text-white border-blue-600'
+                    : 'bg-white hover:bg-gray-50 text-gray-700 border-gray-200'
+                }`}
+                title="Mở khung chat phòng mã hóa E2EE"
+              >
+                <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Chat</span>
+                {!isChatOpen && unreadChatCount > 0 && (
+                  <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 bg-red-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center shadow-xs">
+                    {unreadChatCount > 9 ? '9+' : unreadChatCount}
+                  </span>
+                )}
+              </button>
+              <button
                 onClick={handleCopyRoomId}
                 className="text-xs text-gray-600 font-mono px-2 py-1 hover:bg-white rounded transition-colors flex items-center gap-1 whitespace-nowrap"
                 title="Bấm để copy mã phòng"
@@ -3613,6 +3816,17 @@ function Workspace({
           </div>
         )}
       </main>
+
+      {/* Khung Chat phòng mã hóa E2EE */}
+      {viewState === 'SHARED' && !decryptError && (
+        <RoomChatPanel
+          isOpen={isChatOpen}
+          onClose={() => setIsChatOpen(false)}
+          messages={chatMessages}
+          currentClientId={doc.clientID}
+          onSendMessage={handleSendChatMessage}
+        />
+      )}
     </div>
   );
 }
@@ -4142,8 +4356,14 @@ export default function App() {
         localStorage.removeItem(ACTIVE_LOCAL_DOC_KEY);
         replaceDoc(new Y.Doc());
       } else {
-        // Chủ phòng bấm "Huỷ chia sẻ" và giữ lại nội dung -> chuyển mục trong danh sách về Bản nháp cục bộ
+        // Chủ phòng bấm "Huỷ chia sẻ" và giữ lại nội dung -> dọn chat phiên cũ và chuyển mục trong danh sách về Bản nháp cục bộ
         const currentDoc = docRef.current;
+        const yChat = currentDoc.getArray('room-chat');
+        if (yChat.length > 0) {
+          currentDoc.transact(() => {
+            yChat.delete(0, yChat.length);
+          });
+        }
         const currentRoom = roomIdRef.current;
         const currentTitle = currentDoc.getText('title').toString().trim() || 'Văn bản không tiêu đề';
         const currentPreview = extractDocPreview(currentDoc);

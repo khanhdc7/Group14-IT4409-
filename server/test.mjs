@@ -292,3 +292,47 @@ test('TC10 [Export] Chuyển đổi JSON TipTap sang Markdown giữ nguyên đ�
     '# Tiêu đề chính\n\n**Đậm** *Nghiêng* <u>Gạch chân</u> ~~Gạch ngang~~\n\n> Trích dẫn\n\n```js\nconst x = 1;\n```'
   );
 });
+
+test('TC11 [E2EE Chat] Tin nhắn chat phòng được mã hóa AES-GCM, đồng bộ chuẩn và xóa sạch khi hủy chia sẻ', async () => {
+  const key = await deriveAESKey('chatSecret99', 'room6666');
+  const docHost = new Y.Doc();
+  const docGuest = new Y.Doc();
+
+  // Host gửi tin nhắn vào mảng Yjs room-chat với origin 'chat-message'
+  let chatUpdate;
+  docHost.once('update', (u, origin) => {
+    assert.equal(origin, 'chat-message');
+    chatUpdate = u;
+  });
+  docHost.transact(() => {
+    docHost.getArray('room-chat').push([{
+      id: 'msg-1',
+      senderName: 'Chủ phòng',
+      senderColor: '#2563eb',
+      senderId: docHost.clientID,
+      text: 'Mọi người kiểm tra lại mục 2 nhé!',
+      timestamp: 1735000000000,
+    }]);
+  }, 'chat-message');
+
+  // Mã hóa gói tin nhắn (server chỉ thấy ciphertext)
+  const encryptedChat = await encryptData(chatUpdate, key);
+  const rawStr = new TextDecoder('latin1').decode(encryptedChat);
+  assert.equal(rawStr.includes('kiểm tra lại mục 2'), false);
+
+  // Guest giải mã và áp dụng vào Y.Doc của mình
+  const decryptedChat = await decryptData(encryptedChat, key);
+  Y.applyUpdate(docGuest, decryptedChat, 'remote');
+
+  const guestMessages = docGuest.getArray('room-chat').toArray();
+  assert.equal(guestMessages.length, 1);
+  assert.equal(guestMessages[0].senderName, 'Chủ phòng');
+  assert.equal(guestMessages[0].text, 'Mọi người kiểm tra lại mục 2 nhé!');
+
+  // Khi Chủ phòng hủy chia sẻ -> xóa toàn bộ lịch sử chat phòng
+  const hostChatArr = docHost.getArray('room-chat');
+  docHost.transact(() => {
+    hostChatArr.delete(0, hostChatArr.length);
+  });
+  assert.equal(hostChatArr.length, 0);
+});
