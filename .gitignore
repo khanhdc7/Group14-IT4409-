@@ -34,3 +34,5 @@ Thumbs.db
 
 # Firebase local cache
 .firebase/
+
+FEATURES.md

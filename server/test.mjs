@@ -1,6 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as Y from 'yjs';
+import {
+  HISTORY_GROUP_WINDOW_MS,
+  recordHistoryEntry,
+  groupEntriesIntoRecords,
+  computeRecordDiffView,
+  hydrateEditorJson,
+  pickDistinctColor,
+} from '../client/src/utils/editHistory/index.js';
 
 // ============================================================
 // CÁC HÀM LÕI TỪ ỨNG DỤNG (E2EE AES-GCM + PBKDF2 + MARKDOWN)
@@ -335,4 +343,183 @@ test('TC11 [E2EE Chat] Tin nhắn chat phòng được mã hóa AES-GCM, đồng
     hostChatArr.delete(0, hostChatArr.length);
   });
   assert.equal(hostChatArr.length, 0);
+});
+
+const makeParagraphDoc = (text) => ({
+  type: 'doc',
+  content: [{ type: 'paragraph', content: text ? [{ type: 'text', text }] : [] }],
+});
+
+test('TC12 [Edit History] Gom các lần chỉnh sửa cách nhau <= 5 phút vào 1 bản ghi và tách bản ghi khi > 5 phút', () => {
+  const doc = new Y.Doc();
+  const baseTime = 1766000000000;
+  const MIN = 60 * 1000;
+
+  // User A chỉnh sửa lúc t = 0
+  recordHistoryEntry(doc, {
+    authorId: 'user-a',
+    authorName: 'An',
+    authorColor: '#2563eb',
+    title: 'Báo cáo',
+    snapshot: makeParagraphDoc('Xin chào'),
+    timestamp: baseTime,
+  });
+
+  // User A tiếp tục sửa lúc t = +3 phút (<= 5 phút -> gộp chung)
+  recordHistoryEntry(doc, {
+    authorId: 'user-a',
+    authorName: 'An',
+    authorColor: '#2563eb',
+    title: 'Báo cáo',
+    snapshot: makeParagraphDoc('Xin chào nhóm 14'),
+    timestamp: baseTime + 3 * MIN,
+  });
+
+  // User B sửa lúc t = +7 phút (cách lần sửa trước 4 phút <= 5 phút -> cùng bản ghi 1)
+  recordHistoryEntry(doc, {
+    authorId: 'user-b',
+    authorName: 'Bình',
+    authorColor: '#7c3aed',
+    title: 'Báo cáo',
+    snapshot: makeParagraphDoc('Xin chào nhóm 14 IT4409'),
+    timestamp: baseTime + 7 * MIN,
+  });
+
+  // User B sửa tiếp lúc t = +13 phút (cách lần trước 6 phút > 5 phút -> sang bản ghi 2)
+  recordHistoryEntry(doc, {
+    authorId: 'user-b',
+    authorName: 'Bình',
+    authorColor: '#7c3aed',
+    title: 'Báo cáo cuối kỳ',
+    snapshot: makeParagraphDoc('Xin chào nhóm 14 IT4409 hoàn thành'),
+    timestamp: baseTime + 13 * MIN,
+  });
+
+  const records = groupEntriesIntoRecords(doc.getArray('edit-history').toArray(), HISTORY_GROUP_WINDOW_MS);
+  assert.equal(records.length, 2);
+
+  // Bản ghi 1: chứa cả An và Bình, lưu thời gian bắt đầu & thời gian lưu cuối
+  assert.equal(records[0].startedAt, baseTime);
+  assert.equal(records[0].savedAt, baseTime + 7 * MIN);
+  assert.equal(records[0].contributors.length, 2);
+  assert.deepEqual(
+    records[0].contributors.map((c) => c.authorColor),
+    ['#2563eb', '#7c3aed']
+  );
+
+  // Bản ghi 2: chỉ có Bình, lưu thời gian t + 13 phút
+  assert.equal(records[1].startedAt, baseTime + 13 * MIN);
+  assert.equal(records[1].savedAt, baseTime + 13 * MIN);
+  assert.equal(records[1].contributors.length, 1);
+  assert.equal(records[1].contributors[0].authorName, 'Bình');
+});
+
+test('TC13 [Edit History] Tô màu chính xác theo từng người dùng trong cùng 1 bản ghi 5 phút (thêm & xóa)', () => {
+  const doc = new Y.Doc();
+  const t0 = 1766010000000;
+  const MIN = 60 * 1000;
+
+  // Bản ghi 1: An tạo câu gốc
+  recordHistoryEntry(doc, {
+    authorId: 'user-a',
+    authorName: 'An',
+    authorColor: '#2563eb',
+    title: 'Tài liệu',
+    snapshot: makeParagraphDoc('Báo cáo tuần 1'),
+    timestamp: t0,
+  });
+
+  // Bản ghi 2 (cách 10 phút): Bình sửa "1" -> "2" và thêm "phần B", sau đó An thêm "đã duyệt" trong cùng 5 phút
+  recordHistoryEntry(doc, {
+    authorId: 'user-b',
+    authorName: 'Bình',
+    authorColor: '#7c3aed',
+    title: 'Tài liệu',
+    snapshot: makeParagraphDoc('Báo cáo tuần 2 phần B'),
+    timestamp: t0 + 10 * MIN,
+  });
+
+  recordHistoryEntry(doc, {
+    authorId: 'user-a',
+    authorName: 'An',
+    authorColor: '#2563eb',
+    title: 'Tài liệu',
+    snapshot: makeParagraphDoc('Báo cáo tuần 2 phần B đã duyệt'),
+    timestamp: t0 + 12 * MIN,
+  });
+
+  const records = groupEntriesIntoRecords(doc.getArray('edit-history').toArray(), HISTORY_GROUP_WINDOW_MS);
+  assert.equal(records.length, 2);
+
+  // Xem diff của bản ghi 2: Bình có màu tím (#7c3aed), An có màu xanh (#2563eb)
+  const diffRec2 = computeRecordDiffView(records, 1, 'record');
+  const tokens = diffRec2.blocks[0].tokens;
+
+  const deletedByBinh = tokens.find((t) => t.status === 'deleted' && t.text.includes('1'));
+  assert.ok(deletedByBinh);
+  assert.equal(deletedByBinh.deletedBy.authorColor, '#7c3aed');
+
+  const addedByBinh = tokens.find((t) => t.status === 'added' && t.text.includes('phần B'));
+  assert.ok(addedByBinh);
+  assert.equal(addedByBinh.authorColor, '#7c3aed');
+
+  const addedByAn = tokens.find((t) => t.status === 'added' && t.text.includes('đã duyệt'));
+  assert.ok(addedByAn);
+  assert.equal(addedByAn.authorColor, '#2563eb');
+
+  // Chế độ tô màu toàn văn bản (cumulative): "Báo cáo tuần" của An (#2563eb), "2 phần B" của Bình (#7c3aed)
+  const cumulative = computeRecordDiffView(records, 1, 'cumulative');
+  const cumTokens = cumulative.blocks[0].tokens;
+  const origByAn = cumTokens.find((t) => t.text.includes('Báo cáo'));
+  assert.equal(origByAn.authorColor, '#2563eb');
+  const partByBinh = cumTokens.find((t) => t.text.includes('phần B'));
+  assert.equal(partByBinh.authorColor, '#7c3aed');
+});
+
+test('TC14 [Edit History + E2EE] Lịch sử chỉnh sửa và ảnh chống trùng lặp được mã hóa E2EE & đồng bộ chuẩn', async () => {
+  const key = await deriveAESKey('historySecret99', 'room7777');
+  const docHost = new Y.Doc();
+  const docGuest = new Y.Doc();
+
+  const fakeImg = 'data:image/png;base64,' + 'A'.repeat(256);
+  const snapshotWithImg = {
+    type: 'doc',
+    content: [
+      { type: 'paragraph', content: [{ type: 'text', text: 'Ảnh minh họa' }] },
+      { type: 'image', attrs: { src: fakeImg, alt: 'demo.png', width: '50%', align: 'center' } },
+    ],
+  };
+
+  recordHistoryEntry(docHost, {
+    authorId: 'host-1',
+    authorName: 'Chủ phòng',
+    authorColor: '#2563eb',
+    title: 'Tài liệu có ảnh',
+    snapshot: snapshotWithImg,
+    timestamp: 1766020000000,
+  });
+
+  // Kiểm tra ảnh base64 đã được tách sang edit-history-assets
+  const rawEntry = docHost.getArray('edit-history').get(0);
+  assert.equal(rawEntry.snapshot.content[1].attrs.src, null);
+  assert.ok(rawEntry.snapshot.content[1].attrs.assetRef);
+
+  // Mã hóa & đồng bộ sang Guest
+  const encrypted = await encryptData(Y.encodeStateAsUpdate(docHost), key);
+  const decrypted = await decryptData(encrypted, key);
+  Y.applyUpdate(docGuest, decrypted, 'remote');
+
+  const guestRecords = groupEntriesIntoRecords(docGuest.getArray('edit-history').toArray());
+  assert.equal(guestRecords.length, 1);
+
+  const hydrated = hydrateEditorJson(
+    guestRecords[0].finalEntry.snapshot,
+    docGuest.getMap('edit-history-assets')
+  );
+  assert.equal(hydrated.content[1].attrs.src, fakeImg);
+
+  // Kiểm tra chọn màu không trùng cho người dùng mới
+  const distinct = pickDistinctColor(['#2563eb', '#7c3aed']);
+  assert.notEqual(distinct, '#2563eb');
+  assert.notEqual(distinct, '#7c3aed');
 });

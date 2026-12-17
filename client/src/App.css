@@ -307,3 +307,21 @@
   border-radius: 2px;
   outline: 2px solid #d97706;
 }
+
+/* ==========================================
+ * Lịch sử chỉnh sửa (Edit History Diff Highlights)
+ * ========================================== */
+.history-diff-added {
+  border-radius: 3px;
+  padding: 0 1px;
+  transition: background-color 0.15s ease, opacity 0.15s ease;
+}
+
+.history-diff-deleted {
+  border-radius: 3px;
+  padding: 0 2px;
+  border: 1px dashed transparent;
+  text-decoration: line-through;
+  text-decoration-thickness: 1.5px;
+  transition: background-color 0.15s ease, opacity 0.15s ease;
+}
