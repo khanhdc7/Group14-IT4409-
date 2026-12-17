@@ -70,7 +70,7 @@ process.on('unhandledRejection', (reason) => {
   console.error('Cảnh báo Unhandled Rejection:', reason);
 });
 
-server.listen(PORT, () => {
-  console.log(`Server đang chạy tại ws://localhost:${PORT}`);
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`Server đang chạy tại cổng ${PORT}`);
   console.log('Đã kết nối luồng lưu trữ tới MongoDB Atlas');
 });
