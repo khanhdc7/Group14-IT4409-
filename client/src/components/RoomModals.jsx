@@ -45,11 +45,6 @@ export function ShareModal({ isOpen, onClose, onConfirm }) {
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    if (!password) return;
-    if (password.length < 6) {
-      setError('Mật khẩu phải có tối thiểu 6 ký tự để bảo vệ chống dò mã (Brute-force).');
-      return;
-    }
     setError('');
     onConfirm(password);
     setPassword('');
@@ -82,7 +77,7 @@ export function ShareModal({ isOpen, onClose, onConfirm }) {
                     setError('');
                   }
                 }}
-                placeholder="Nhập mật khẩu (tối thiểu 6 ký tự)..."
+                placeholder="Nhập mật khẩu (có thể để trống)..."
                 className={`w-full px-4 py-3 pr-11 border rounded-lg focus:ring-2 outline-none transition-all ${
                   error
                     ? 'border-red-400 focus:ring-red-300'
@@ -98,17 +93,6 @@ export function ShareModal({ isOpen, onClose, onConfirm }) {
                 {showPassword ? <EyeOff className="w-5 h-5" /> : <Eye className="w-5 h-5" />}
               </button>
             </div>
-            {error ? (
-              <p className="text-xs text-red-600 mt-2 font-medium flex items-center gap-1">
-                <ShieldAlert className="w-4 h-4 flex-shrink-0 text-red-500" />
-                {error}
-              </p>
-            ) : (
-              <p className="text-xs text-gray-500 mt-2 flex items-start gap-1">
-                <ShieldAlert className="w-4 h-4 text-amber-500 flex-shrink-0" />
-                Mật khẩu tối thiểu 6 ký tự để chống tấn công brute-force.
-              </p>
-            )}
           </div>
           <div className="flex gap-3 justify-end">
             <button
@@ -120,7 +104,6 @@ export function ShareModal({ isOpen, onClose, onConfirm }) {
             </button>
             <button
               type="submit"
-              disabled={password.length < 6}
               className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             >
               Mã hóa & Tạo Link
@@ -142,8 +125,8 @@ export function JoinRoomModal({ isOpen, onClose, onJoin }) {
   const handleSubmit = (e) => {
     e.preventDefault();
     const cleanRoomId = targetRoomId.trim();
-    if (!cleanRoomId || !password.trim()) return;
-    onJoin(cleanRoomId, password.trim());
+    if (!cleanRoomId) return;
+    onJoin(cleanRoomId, password);
     setTargetRoomId('');
     setPassword('');
     setShowPassword(false);
@@ -207,7 +190,7 @@ export function JoinRoomModal({ isOpen, onClose, onJoin }) {
             </button>
             <button
               type="submit"
-              disabled={!targetRoomId.trim() || !password.trim()}
+              disabled={!targetRoomId.trim()}
               className="px-5 py-2.5 bg-gray-900 hover:bg-gray-800 text-white rounded-lg font-medium transition-colors disabled:opacity-50 text-sm"
             >
               Kết nối ngay
@@ -225,7 +208,7 @@ export function UnlockScreen({ roomId, onUnlock, onCancel }) {
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    if (password) onUnlock(password);
+    onUnlock(password);
   };
 
   return (
@@ -240,7 +223,7 @@ export function UnlockScreen({ roomId, onUnlock, onCancel }) {
           <span className="font-mono bg-gray-100 px-2 py-0.5 rounded text-gray-700 font-semibold">
             {roomId}
           </span>
-          . Vui lòng nhập mật khẩu từ người tạo để giải mã E2EE.
+          . Vui lòng nhập mật khẩu phòng.
         </p>
 
         <form onSubmit={handleSubmit}>
@@ -274,7 +257,6 @@ export function UnlockScreen({ roomId, onUnlock, onCancel }) {
             )}
             <button
               type="submit"
-              disabled={!password}
               className={`${onCancel ? 'w-1/2' : 'w-full'} py-3 bg-gray-900 hover:bg-gray-800 text-white rounded-xl font-semibold transition-colors flex items-center justify-center gap-2 disabled:opacity-50`}
             >
               <Unlock className="w-5 h-5" /> Mở khóa ngay
