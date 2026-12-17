@@ -8,6 +8,7 @@ export default function RoomChatPanel({
   isOpen,
   onClose,
   messages,
+  userProfiles = {},
   currentClientId,
   currentUserId,
   onSendMessage,
@@ -42,10 +43,10 @@ export default function RoomChatPanel({
   return (
     <>
       <div
-        className="fixed inset-0 bg-black/25 z-30 md:hidden"
+        className="fixed inset-0 bg-black/25 z-30 sm:hidden"
         onClick={onClose}
       />
-      <aside className="fixed inset-y-0 right-0 z-40 w-[88vw] max-w-sm md:static md:z-auto md:w-80 lg:w-96 md:max-w-none h-full bg-white border-l border-gray-200 shadow-2xl md:shadow-none flex flex-col shrink-0 overflow-hidden">
+      <aside className="fixed inset-y-0 right-0 z-40 w-[88vw] max-w-sm sm:static sm:z-auto sm:w-72 md:w-80 lg:w-96 sm:max-w-none h-full bg-white border-l border-gray-200 shadow-2xl sm:shadow-none flex flex-col shrink-0 overflow-hidden">
         <div className="px-4 py-3 bg-gray-900 text-white flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2">
             <MessageSquare className="w-4 h-4 text-blue-400 shrink-0" />
@@ -78,6 +79,9 @@ export default function RoomChatPanel({
               const isMine = msg.senderUserId
                 ? msg.senderUserId === currentUserId
                 : msg.senderId === currentClientId;
+              const liveProfile = msg.senderUserId ? userProfiles[msg.senderUserId] : null;
+              const displayName = liveProfile?.name || msg.senderName || 'Thành viên';
+              const displayColor = liveProfile?.color || msg.senderColor || '#2563eb';
               return (
                 <div
                   key={msg.id}
@@ -87,11 +91,11 @@ export default function RoomChatPanel({
                     {!isMine && (
                       <span
                         className="w-2 h-2 rounded-full shrink-0"
-                        style={{ backgroundColor: msg.senderColor || '#2563eb' }}
+                        style={{ backgroundColor: displayColor }}
                       />
                     )}
                     <span className="text-[11px] font-medium text-gray-500">
-                      {isMine ? 'Bạn' : msg.senderName || 'Thành viên'}
+                      {isMine ? 'Bạn' : displayName}
                     </span>
                     <span className="text-[10px] text-gray-400">{formatTime(msg.timestamp)}</span>
                   </div>
@@ -121,7 +125,7 @@ export default function RoomChatPanel({
             onChange={(e) => setDraft(e.target.value)}
             placeholder="Nhập tin nhắn trao đổi..."
             maxLength={1000}
-            className="flex-1 px-3.5 py-2 text-sm bg-gray-50 border border-gray-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all"
+            className="flex-1 px-3.5 py-2 text-sm bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all"
           />
           <button
             type="submit"

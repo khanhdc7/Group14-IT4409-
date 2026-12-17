@@ -125,7 +125,7 @@ export default function WorkspaceHeader({
                   role="menuitem"
                   onClick={() => {
                     setIsDocMenuOpen(false);
-                    onCreateNewDoc();
+                    onCreateNewDoc?.();
                   }}
                   className="w-full text-left px-4 py-2.5 text-[15px] font-medium text-slate-700 hover:bg-slate-50 transition-colors flex items-center gap-3"
                 >
@@ -166,7 +166,7 @@ export default function WorkspaceHeader({
               className={`text-base sm:text-lg font-bold text-gray-900 leading-tight bg-transparent border-b border-transparent ${
                 effectiveReadOnly
                   ? 'cursor-default'
-                  : 'hover:border-gray-300 focus:border-blue-500 focus:outline-hidden'
+                  : 'hover:border-gray-300 focus:border-blue-500 focus:outline-none'
               } transition-all px-1 py-0.5 rounded ${
                 isShared ? 'w-36 sm:w-48 xl:w-56' : 'w-44 sm:w-64'
               } truncate`}
@@ -236,7 +236,7 @@ export default function WorkspaceHeader({
             </div>
 
             <div className="flex -space-x-1.5 overflow-hidden shrink-0">
-              {onlineUsers.map((u) => (
+              {onlineUsers.slice(0, 3).map((u) => (
                 <span
                   key={u.clientId}
                   title={u.name}
@@ -246,6 +246,17 @@ export default function WorkspaceHeader({
                   {u.name ? u.name.charAt(0).toUpperCase() : 'U'}
                 </span>
               ))}
+              {onlineUsers.length > 3 && (
+                <span
+                  title={onlineUsers
+                    .slice(3)
+                    .map((u) => u.name)
+                    .join(', ')}
+                  className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-gray-200 text-gray-700 text-[10px] font-bold ring-2 ring-white shadow-xs shrink-0"
+                >
+                  +{onlineUsers.length - 3}
+                </span>
+              )}
             </div>
 
             <button

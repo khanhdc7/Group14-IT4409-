@@ -67,23 +67,22 @@ export default function App() {
   }, []);
 
   const replaceDoc = useCallback((nextDoc) => {
+    const prevDoc = docRef.current;
     docRef.current = nextDoc;
     setDoc(nextDoc);
-  }, []);
-
-  // Hủy Y.Doc cũ một cách an toàn sau khi React và TipTap đã chuyển hoàn toàn sang doc mới
-  useEffect(() => {
-    const current = doc;
-    return () => {
+    // Chỉ hủy Y.Doc CŨ sau khi đã đổi sang doc mới (không bao giờ hủy doc đang dùng trong StrictMode)
+    if (prevDoc && prevDoc !== nextDoc) {
       setTimeout(() => {
-        try {
-          current.destroy();
-        } catch {
-          // Bỏ qua nếu doc đã được dọn trước đó
+        if (docRef.current !== prevDoc && !prevDoc.isDestroyed) {
+          try {
+            prevDoc.destroy();
+          } catch {
+            // Bỏ qua nếu doc đã được dọn trước đó
+          }
         }
-      }, 0);
-    };
-  }, [doc]);
+      }, 100);
+    }
+  }, []);
 
   useEffect(() => {
     docRef.current = doc;
@@ -582,9 +581,11 @@ export default function App() {
       } else {
         const currentDoc = docRef.current;
         const yChat = currentDoc.getArray('room-chat');
-        if (yChat.length > 0) {
+        const yProfiles = currentDoc.getMap('user-profiles');
+        if (yChat.length > 0 || yProfiles.size > 0) {
           currentDoc.transact(() => {
-            yChat.delete(0, yChat.length);
+            if (yChat.length > 0) yChat.delete(0, yChat.length);
+            Array.from(yProfiles.keys()).forEach((k) => yProfiles.delete(k));
           });
         }
         const currentRoom = roomIdRef.current;

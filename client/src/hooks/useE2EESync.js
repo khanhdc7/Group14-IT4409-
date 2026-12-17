@@ -74,6 +74,7 @@ export function useE2EESync({
     const roomMeta = sharedDoc.getMap('room-meta');
     let isApplyingRemote = false;
     let isCleanedUp = false;
+    let hasCompletedInitialSync = false;
 
     const wsServerUrl = import.meta.env.VITE_WS_URL || 'ws://localhost:1234';
     const p = new WebsocketProvider(wsServerUrl, roomId, sharedDoc);
@@ -148,11 +149,17 @@ export function useE2EESync({
       if (isCompacting || sharedArray.length < 50) return;
       isCompacting = true;
       try {
+        const countBeforeCompact = sharedArray.length;
         const fullSnapshot = Y.encodeStateAsUpdate(doc);
         const encryptedSnapshot = await encryptData(fullSnapshot, aesKey);
+        if (isCleanedUp) return;
+
         sharedDoc.transact(() => {
-          sharedArray.delete(0, sharedArray.length);
-          sharedArray.push([encryptedSnapshot]);
+          const deleteCount = Math.min(countBeforeCompact, sharedArray.length);
+          if (deleteCount > 0) {
+            sharedArray.delete(0, deleteCount);
+          }
+          sharedArray.insert(0, [encryptedSnapshot]);
         });
       } catch (err) {
         console.error('Lỗi nén lịch sử tài liệu:', err);
@@ -184,10 +191,11 @@ export function useE2EESync({
           const merged = Y.mergeUpdates(decryptedUpdates);
           isApplyingRemote = true;
           try {
-            Y.applyUpdate(doc, merged, 'remote');
+            Y.applyUpdate(doc, merged, 'remote-sync');
           } finally {
             isApplyingRemote = false;
           }
+          hasCompletedInitialSync = true;
           if (isCreator) {
             hasPushedInitialRef.current = true;
           }
@@ -216,6 +224,7 @@ export function useE2EESync({
         if (isCleanedUp) return;
         sharedArray.push([encrypted]);
         hasPushedInitialRef.current = true;
+        hasCompletedInitialSync = true;
         hasSyncedHistoryRef.current = true;
         if (editorRef.current && !editorRef.current.isDestroyed) {
           initialBaselineRef.current = {
@@ -224,6 +233,7 @@ export function useE2EESync({
           };
         }
       } else {
+        hasCompletedInitialSync = true;
         hasSyncedHistoryRef.current = true;
       }
     });
@@ -239,7 +249,7 @@ export function useE2EESync({
               const decrypted = await decryptData(blob, aesKey);
               if (isCleanedUp) return;
               isApplyingRemote = true;
-              Y.applyUpdate(doc, decrypted, 'remote');
+              Y.applyUpdate(doc, decrypted, hasCompletedInitialSync ? 'remote' : 'remote-sync');
             } catch (e) {
               if (isCleanedUp) return;
               console.error('Lỗi giải mã cập nhật từ mạng:', e);
@@ -258,7 +268,15 @@ export function useE2EESync({
 
     // 3. LẮNG NGHE THAO TÁC CỤC BỘ & ĐẨY LÊN MẠNG
     const handleLocalUpdate = async (update, origin) => {
-      if (origin === 'remote' || isApplyingRemote || decryptErrorRef.current || isCleanedUp) return;
+      if (
+        origin === 'remote' ||
+        origin === 'remote-sync' ||
+        isApplyingRemote ||
+        decryptErrorRef.current ||
+        isCleanedUp
+      ) {
+        return;
+      }
 
       const docConfig = doc.getMap('docConfig');
       if (origin !== 'chat-message' && !isCreator && docConfig.get('lockedForViewers')) {
@@ -345,6 +363,43 @@ export function useE2EESync({
     }
   };
 
+  // Đóng phòng chia sẻ và xóa luôn văn bản khỏi Văn bản của tôi (từ menu logo)
+  const closeRoomAndDelete = (onAfterClose) => {
+    if (isClosingRoomRef.current) return;
+    if (
+      isCreator &&
+      !decryptError &&
+      networkDocRef.current &&
+      sharedArrayRef.current &&
+      roomMetaRef.current
+    ) {
+      if (
+        !window.confirm(
+          'Xóa văn bản đang chia sẻ sẽ huỷ phòng đối với tất cả thành viên và xóa khỏi Văn bản của tôi. Tiếp tục?'
+        )
+      ) {
+        return;
+      }
+      isClosingRoomRef.current = true;
+      networkDocRef.current.transact(() => {
+        roomMetaRef.current.set('closed', true);
+        sharedArrayRef.current.delete(0, sharedArrayRef.current.length);
+      });
+      clearCreatorSession(roomId, true);
+
+      setTimeout(() => {
+        isClosingRoomRef.current = false;
+        onAfterClose?.();
+      }, 300);
+      return;
+    }
+
+    if (!window.confirm('Bạn có chắc muốn xóa văn bản hiện tại khỏi Văn bản của tôi?')) {
+      return;
+    }
+    onAfterClose?.();
+  };
+
   return {
     provider,
     decryptError,
@@ -352,5 +407,6 @@ export function useE2EESync({
     syncStatus,
     onlineUsers,
     disconnectRoom,
+    closeRoomAndDelete,
   };
 }
