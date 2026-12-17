@@ -2769,95 +2769,102 @@ function RoomChatPanel({ isOpen, onClose, messages, currentClientId, onSendMessa
   };
 
   return (
-    <div className="fixed bottom-4 right-4 z-40 w-[calc(100vw-2rem)] sm:w-96 h-[460px] max-h-[75vh] bg-white rounded-2xl shadow-2xl border border-gray-200 flex flex-col overflow-hidden">
-      {/* Header khung chat */}
-      <div className="px-4 py-3 bg-gray-900 text-white flex items-center justify-between shrink-0">
-        <div className="flex items-center gap-2">
-          <MessageSquare className="w-4 h-4 text-blue-400 shrink-0" />
-          <span className="font-semibold text-sm">Chat phòng</span>
-          <span className="text-[11px] bg-white/15 text-gray-200 px-2 py-0.5 rounded-full">
-            {messages.length}
-          </span>
-        </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="p-1 text-gray-300 hover:text-white hover:bg-white/10 rounded-lg transition-colors"
-          title="Đóng khung chat"
-        >
-          <X className="w-4 h-4" />
-        </button>
-      </div>
-
-      {/* Danh sách tin nhắn */}
-      <div className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-gray-50/70">
-        {messages.length === 0 ? (
-          <div className="h-full flex flex-col items-center justify-center text-center px-6 text-gray-400">
-            <MessageSquare className="w-9 h-9 mb-2 opacity-40" />
-            <p className="text-sm font-medium text-gray-500">Chưa có tin nhắn nào</p>
-            <p className="text-xs mt-1">
-              Tin nhắn được mã hóa E2EE cùng khóa phòng và tự động xóa khi huỷ chia sẻ.
-            </p>
+    <>
+      {/* Nền mờ chỉ hiển thị trên màn hình nhỏ (< md) */}
+      <div
+        className="fixed inset-0 bg-black/25 z-30 md:hidden"
+        onClick={onClose}
+      />
+      <aside className="fixed inset-y-0 right-0 z-40 w-[88vw] max-w-sm md:static md:z-auto md:w-80 lg:w-96 md:max-w-none h-full bg-white border-l border-gray-200 shadow-2xl md:shadow-none flex flex-col shrink-0 overflow-hidden">
+        {/* Header khung chat */}
+        <div className="px-4 py-3 bg-gray-900 text-white flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2">
+            <MessageSquare className="w-4 h-4 text-blue-400 shrink-0" />
+            <span className="font-semibold text-sm">Chat phòng</span>
+            <span className="text-[11px] bg-white/15 text-gray-200 px-2 py-0.5 rounded-full">
+              {messages.length}
+            </span>
           </div>
-        ) : (
-          messages.map((msg) => {
-            const isMine = msg.senderId === currentClientId;
-            return (
-              <div
-                key={msg.id}
-                className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
-              >
-                <div className="flex items-center gap-1.5 mb-1 px-1">
-                  {!isMine && (
-                    <span
-                      className="w-2 h-2 rounded-full shrink-0"
-                      style={{ backgroundColor: msg.senderColor || '#2563eb' }}
-                    />
-                  )}
-                  <span className="text-[11px] font-medium text-gray-500">
-                    {isMine ? 'Bạn' : msg.senderName || 'Thành viên'}
-                  </span>
-                  <span className="text-[10px] text-gray-400">{formatTime(msg.timestamp)}</span>
-                </div>
-                <div
-                  className={`max-w-[82%] px-3 py-2 rounded-2xl text-sm break-words whitespace-pre-wrap shadow-xs ${
-                    isMine
-                      ? 'bg-blue-600 text-white rounded-br-sm'
-                      : 'bg-white text-gray-800 border border-gray-200 rounded-bl-sm'
-                  }`}
-                >
-                  {msg.text}
-                </div>
-              </div>
-            );
-          })
-        )}
-        <div ref={listEndRef} />
-      </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1 text-gray-300 hover:text-white hover:bg-white/10 rounded-lg transition-colors"
+            title="Đóng khung chat"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
 
-      {/* Ô nhập tin nhắn */}
-      <form
-        onSubmit={handleSubmit}
-        className="p-2.5 bg-white border-t border-gray-200 flex items-center gap-2 shrink-0"
-      >
-        <input
-          type="text"
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          placeholder="Nhập tin nhắn trao đổi..."
-          maxLength={1000}
-          className="flex-1 px-3.5 py-2 text-sm bg-gray-50 border border-gray-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all"
-        />
-        <button
-          type="submit"
-          disabled={!draft.trim()}
-          className="p-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl transition-colors disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
-          title="Gửi tin nhắn"
+        {/* Danh sách tin nhắn */}
+        <div className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-gray-50/70">
+          {messages.length === 0 ? (
+            <div className="h-full flex flex-col items-center justify-center text-center px-6 text-gray-400">
+              <MessageSquare className="w-9 h-9 mb-2 opacity-40" />
+              <p className="text-sm font-medium text-gray-500">Chưa có tin nhắn nào</p>
+              <p className="text-xs mt-1">
+                Tin nhắn được mã hóa E2EE cùng khóa phòng và tự động xóa khi huỷ chia sẻ.
+              </p>
+            </div>
+          ) : (
+            messages.map((msg) => {
+              const isMine = msg.senderId === currentClientId;
+              return (
+                <div
+                  key={msg.id}
+                  className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}
+                >
+                  <div className="flex items-center gap-1.5 mb-1 px-1">
+                    {!isMine && (
+                      <span
+                        className="w-2 h-2 rounded-full shrink-0"
+                        style={{ backgroundColor: msg.senderColor || '#2563eb' }}
+                      />
+                    )}
+                    <span className="text-[11px] font-medium text-gray-500">
+                      {isMine ? 'Bạn' : msg.senderName || 'Thành viên'}
+                    </span>
+                    <span className="text-[10px] text-gray-400">{formatTime(msg.timestamp)}</span>
+                  </div>
+                  <div
+                    className={`max-w-[85%] px-3 py-2 rounded-2xl text-sm break-words whitespace-pre-wrap shadow-xs ${
+                      isMine
+                        ? 'bg-blue-600 text-white rounded-br-sm'
+                        : 'bg-white text-gray-800 border border-gray-200 rounded-bl-sm'
+                    }`}
+                  >
+                    {msg.text}
+                  </div>
+                </div>
+              );
+            })
+          )}
+          <div ref={listEndRef} />
+        </div>
+
+        {/* Ô nhập tin nhắn */}
+        <form
+          onSubmit={handleSubmit}
+          className="p-2.5 bg-white border-t border-gray-200 flex items-center gap-2 shrink-0"
         >
-          <Send className="w-4 h-4" />
-        </button>
-      </form>
-    </div>
+          <input
+            type="text"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            placeholder="Nhập tin nhắn trao đổi..."
+            maxLength={1000}
+            className="flex-1 px-3.5 py-2 text-sm bg-gray-50 border border-gray-200 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all"
+          />
+          <button
+            type="submit"
+            disabled={!draft.trim()}
+            className="p-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl transition-colors disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
+            title="Gửi tin nhắn"
+          >
+            <Send className="w-4 h-4" />
+          </button>
+        </form>
+      </aside>
+    </>
   );
 }
 
@@ -3485,9 +3492,9 @@ function Workspace({
   };
 
   return (
-    <div className="min-h-screen w-full bg-gray-50 flex flex-col font-sans">
+    <div className="h-screen overflow-hidden w-full bg-gray-50 flex flex-col font-sans">
       {/* Top Header */}
-      <header className="bg-white border-b border-gray-200 px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 sticky top-0 z-10 shadow-xs">
+      <header className="bg-white border-b border-gray-200 px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 relative z-20 shrink-0 shadow-xs">
         <div className="flex items-center gap-3 min-w-0">
           <div className="w-10 h-10 bg-gray-900 rounded-lg flex items-center justify-center text-white shrink-0 shadow-xs">
             <FileEdit className="w-5 h-5" />
@@ -3749,8 +3756,10 @@ function Workspace({
         </div>
       </header>
 
-      {/* Editor Main Content */}
-      <main className="flex-1 max-w-5xl w-full mx-auto p-4 sm:p-6 flex flex-col relative">
+      {/* Body: Vùng soạn thảo bên trái + Khung Chat cố định bên phải (không che chữ) */}
+      <div className="flex-1 min-h-0 w-full flex overflow-hidden">
+        <div className="flex-1 min-w-0 overflow-y-auto flex flex-col">
+          <main className="flex-1 max-w-5xl w-full mx-auto p-4 sm:p-6 flex flex-col relative">
         {decryptError ? (
           <div className="absolute inset-0 bg-white/90 backdrop-blur-xs z-20 flex flex-col items-center justify-center rounded-2xl border border-red-100 p-6 text-center">
             <ShieldAlert className="w-16 h-16 text-red-500 mb-4" />
@@ -3815,18 +3824,20 @@ function Workspace({
             </div>
           </div>
         )}
-      </main>
+          </main>
+        </div>
 
-      {/* Khung Chat phòng mã hóa E2EE */}
-      {viewState === 'SHARED' && !decryptError && (
-        <RoomChatPanel
-          isOpen={isChatOpen}
-          onClose={() => setIsChatOpen(false)}
-          messages={chatMessages}
-          currentClientId={doc.clientID}
-          onSendMessage={handleSendChatMessage}
-        />
-      )}
+        {/* Khung Chat phòng mã hóa E2EE gắn cạnh phải */}
+        {viewState === 'SHARED' && !decryptError && (
+          <RoomChatPanel
+            isOpen={isChatOpen}
+            onClose={() => setIsChatOpen(false)}
+            messages={chatMessages}
+            currentClientId={doc.clientID}
+            onSendMessage={handleSendChatMessage}
+          />
+        )}
+      </div>
     </div>
   );
 }
